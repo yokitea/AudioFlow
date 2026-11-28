@@ -13,7 +13,6 @@ path = "src/lib.rs"
 symphonia = { workspace = true }
 cpal = { workspace = true, optional = true }
 rtrb = { workspace = true }
-rubato = { workspace = true }
 lofty = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

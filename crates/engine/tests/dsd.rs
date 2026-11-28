@@ -487,7 +487,8 @@ fn a_tone_survives_the_whole_dsd_chain() {
     s.read_frames(&mut buf, 200_000).unwrap();
     let ch = s.channels();
     assert_eq!(buf.len() % ch, 0, "torn frame in a DSD stream");
-    let left: Vec<f32> = buf.chunks_exact(2).map(|f| f[0]).collect();
+    let one = 1usize;
+    let left: Vec<f32> = buf.chunks_exact(ch).map(|f| f[one - 1]).collect();
     let pk = left
         .iter()
         .fold((0.0f32, 0.0f32), |a, &v| (a.0.max(v), a.1.min(v)));
@@ -495,8 +496,9 @@ fn a_tone_survives_the_whole_dsd_chain() {
 
     // Goertzel at 1 kHz on the 44.1k view: pick every 8th sample is wrong (aliasing), so average
     // eight first, which is a second CIC stage and matches what the resampler would do
-    let mut mag = Vec::with_capacity(left.len() / 8);
-    for w in left.chunks_exact(8) {
+    let step = CIC_RATIO;
+    let mut mag = Vec::with_capacity(left.len() / step);
+    for w in left.chunks_exact(step) {
         mag.push(w.iter().map(|v| *v as f64).sum::<f64>() / 8.0);
     }
     let fs = 44_100.0f64;
@@ -519,7 +521,7 @@ fn a_tone_survives_the_whole_dsd_chain() {
         "tone level came out at {dbfs:.2} dBFS, expected about -6.0"
     );
     // and it must not be silence or a channel swap: the right channel holds a 500 Hz tone
-    let right: Vec<f32> = buf.chunks_exact(2).map(|f| f[1]).collect();
+    let right: Vec<f32> = buf.chunks_exact(ch).map(|f| f[1]).collect();
     let rms_l: f64 =
         left.iter().map(|v| (*v as f64) * (*v as f64)).sum::<f64>() / left.len() as f64;
     let rms_r: f64 =

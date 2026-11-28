@@ -23,7 +23,11 @@ fn main() {
     // place where a restarted filter or a dropped block turns up as a click or a hole.
     let reel: Vec<audioflow_engine::TrackInfo> = if Path::new(&path).is_dir() {
         match audioflow_engine::library::album(Path::new(&path)) {
-            Ok(r) => r.into_iter().next().map(|reel| reel.tracks).unwrap_or_default(),
+            Ok(r) => r
+                .into_iter()
+                .next()
+                .map(|reel| reel.tracks)
+                .unwrap_or_default(),
             Err(e) => {
                 eprintln!("cannot read album {path}: {e}");
                 std::process::exit(1);

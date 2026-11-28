@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Run the deck against the real engine, from source.
 #
-# Build artifacts go on the internal disk by default: /Volumes/krupuk is ExFAT and mounted
-# noowners, which makes hardlinks, sparse files and the incremental cache behave badly. Override
-# with CARGO_TARGET_DIR if the project lives somewhere normal.
+# When the project sits on an ExFAT/NTFS volume, build artifacts go to the internal disk
+# instead: those filesystems have no ownership and mishandle hardlinks and the incremental
+# cache. Override with CARGO_TARGET_DIR if you want them somewhere else.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

@@ -4,7 +4,7 @@
 //! because CI has
 //! no music. Run it locally with:
 //!
-//!     AUDIOFLOW_TEST_DIR="/Volumes/GUDANG/MUSIC/PROGRESSIVE ROCK/PINK FLOYD COLLECTION/Pink Floyd - The Dark Side Of The Moon [50-Anniversary][2023]" \
+//!     AUDIOFLOW_TEST_DIR="/path/to/an/album" \
 //!       cargo test -p audioflow-engine --test flac_library -- --ignored --nocapture
 //!
 //! The strongest claim in this file is `decoded_pcm_matches_the_steaminfo_md5`. A FLAC file stores

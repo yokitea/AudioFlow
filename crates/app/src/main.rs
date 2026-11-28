@@ -142,6 +142,34 @@ async fn default_library() -> Option<String> {
 
 /// Read album folders into the deck's shelf. Not awaited: results arrive as `audioflow://reels`,
 /// one delivery per folder, and failures as `audioflow://scan`.
+/// Show the native folder picker and return the chosen album folders.
+///
+/// Deliberately on the Rust side. The JS guest binding (`window.__TAURI__.dialog`) needs the
+/// plugin's injected script to survive the page CSP, and when it does not, the button silently does
+/// nothing — which is exactly what "Add albums…" did when the app was started as a bare binary
+/// instead of a bundle. A command cannot fail that quietly: the error reaches the deck's toast.
+#[tauri::command]
+async fn pick_album_folders(app: AppHandle) -> Result<Vec<String>, String> {
+    use tauri_plugin_dialog::{DialogExt, FilePath};
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<String>>();
+    app.dialog()
+        .file()
+        .set_title("Choose album folders")
+        .pick_folders(move |paths: Option<Vec<FilePath>>| {
+            let v = paths
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|p| match p {
+                    FilePath::Path(p) => Some(p.to_string_lossy().into_owned()),
+                    FilePath::Url(u) => Some(u.to_string()),
+                    _ => None,
+                })
+                .collect();
+            let _ = tx.send(v);
+        });
+    rx.await.map_err(|e| format!("picker closed: {e}"))
+}
+
 #[tauri::command]
 async fn scan_shelf(
     app: AppHandle,
@@ -235,6 +263,7 @@ fn main() {
             app_info,
             list_devices,
             set_device,
+            pick_album_folders,
             save_prefs,
             load_prefs,
             default_library,

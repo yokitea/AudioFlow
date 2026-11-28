@@ -25,6 +25,7 @@
 //!   the source exactly.
 
 pub mod decoder;
+#[cfg(feature = "output")]
 pub mod device;
 pub mod error;
 pub mod library;
@@ -32,6 +33,7 @@ pub mod limiter;
 pub mod meter;
 pub mod model;
 pub mod pipeline;
+#[cfg(feature = "output")]
 pub mod player;
 pub mod resampler;
 
@@ -43,6 +45,7 @@ pub use model::{
     TrackInfo, Transport,
 };
 pub use pipeline::FeedStatus;
+#[cfg(feature = "output")]
 pub use player::Player;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -1,3 +1,6 @@
+//! Needs the `output` feature: these drive a real `Player`.
+#![cfg(feature = "output")]
+
 //! End-to-end proof of the two headline claims, run against real files through the real pipeline:
 //!
 //!   1. with the guard off, trim at 0 and no rate conversion, what leaves the deck is *bit

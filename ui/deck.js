@@ -531,15 +531,13 @@
 
   els.btnOpen.addEventListener('click', function () {
     if (DEMO) { demoLibrary(); return; }
-    if (!T.dialog) { toast('folder dialog unavailable', true); return; }
-    // multiple: a shelf is a handful of albums picked at once, which is the whole workflow here
-    T.dialog.open({ directory: true, multiple: true, title: 'Choose album folders' })
-      .then(function (picked) {
-        if (!picked) return;
-        var add = Array.isArray(picked) ? picked : [picked];
+    // The picker is a Rust command: see pick_album_folders for why not the JS guest binding.
+    call('pick_album_folders')
+      .then(function (add) {
+        if (!add || !add.length) return;
         var next = state.shelf.slice();
         add.forEach(function (p) { if (next.indexOf(p) < 0) next.push(p); });
-        setShelf(next);
+        return setShelf(next);
       })
       .catch(function (e) { toast(String(e), true); });
   });

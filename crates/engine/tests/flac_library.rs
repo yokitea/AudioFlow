@@ -1,3 +1,5 @@
+#![cfg(feature = "output")]
+
 //! Real-library verification, against the user's own FLAC archive.
 //!
 //! Everything here is gated on `AUDIOFLOW_TEST_DIR` (one album folder containing FLAC files)

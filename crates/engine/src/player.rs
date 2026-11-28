@@ -187,13 +187,7 @@ impl Player {
         src_rate: u32,
         src_channels: u16,
         plan: &Plan,
-    ) -> Result<(
-        cpal::Stream,
-        std::thread::JoinHandle<()>,
-        Sender<Cmd>,
-        Arc<FeedStatus>,
-        Arc<MeterCells>,
-    )> {
+    ) -> Result<PipelineParts> {
         let dch = plan.channels as usize;
         let status = FeedStatus::new();
         status.device_rate.store(plan.rate, Ordering::Relaxed);
@@ -560,6 +554,16 @@ impl Drop for Player {
         self.shutdown();
     }
 }
+
+/// Everything one output plan owns: the hardware stream, the thread feeding it, the command pipe,
+/// the shared status and the meter cells the needles read.
+type PipelineParts = (
+    cpal::Stream,
+    std::thread::JoinHandle<()>,
+    Sender<Cmd>,
+    Arc<FeedStatus>,
+    Arc<MeterCells>,
+);
 
 /// Build the cpal output stream. The callback owns the ring consumers and the meter bank, so the
 /// needles are driven by exactly what the DAC is handed.

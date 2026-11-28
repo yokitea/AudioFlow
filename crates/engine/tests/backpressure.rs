@@ -163,7 +163,7 @@ fn a_device_that_pulls_in_bites_costs_no_frames() {
         let (v, _) = rx.pop_partial_slice(&mut scratch);
         let n = v.len();
         if n > 0 {
-            got.extend_from_slice(&v);
+            got.extend_from_slice(v);
         } else {
             std::thread::sleep(std::time::Duration::from_micros(300));
         }
@@ -175,7 +175,7 @@ fn a_device_that_pulls_in_bites_costs_no_frames() {
                 if n == 0 {
                     break;
                 }
-                got.extend_from_slice(&v);
+                got.extend_from_slice(v);
             }
             break;
         }

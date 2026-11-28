@@ -397,15 +397,15 @@ impl Devices {
             .map(|i| i.collect())
             .unwrap_or_default();
         for c in ranges.iter() {
-            let c2 = match c.clone().try_with_sample_rate(rate) {
+            let c2 = match c.try_with_sample_rate(rate) {
                 Some(c2) => c2,
                 None => continue,
             };
             if any.is_none() {
-                any = Some(c2.clone());
+                any = Some(c2);
             }
             if c2.channels() == source_channels {
-                pick = Some(c2.clone());
+                pick = Some(c2);
             }
         }
         let chosen = match pick.or(any) {

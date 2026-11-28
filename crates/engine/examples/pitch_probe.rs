@@ -73,7 +73,7 @@ fn main() {
         if frames < block {
             underrun_frames += block - frames;
         }
-        all.extend_from_slice(&got);
+        all.extend_from_slice(got);
         // pace: the feeder only runs ahead as far as the ring lets it
         if rx.slots() > capacity_samples - block * ch {
             std::thread::sleep(Duration::from_micros(200));
@@ -98,9 +98,8 @@ fn main() {
     );
     let ratio = produced as f64 / ti.duration_secs.min(elapsed).max(0.001) as f64;
     println!(
-        "if the tone inside was {} Hz, the device stream holds it at about {:.1} Hz when the \
+        "if the tone inside was measured Hz, the device stream holds it at about {:.1} Hz when the \
          feeder ran {:.3}x the device rate",
-        "measured",
         ratio,
         (produced as f64 / elapsed) / dev_rate as f64
     );

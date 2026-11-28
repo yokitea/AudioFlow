@@ -349,7 +349,7 @@ impl FileStream {
                 }
                 Err(e) if is_stuck_error(&e) => {
                     io_fails += 1;
-                    if io_fails == 1 || io_fails % 200 == 0 {
+                    if io_fails == 1 || io_fails.is_multiple_of(200) {
                         log::warn!(
                             "{}: {e} reading packets ({io_fails} consecutive)",
                             self.path.display()
@@ -374,7 +374,7 @@ impl FileStream {
                 Ok(d) => d,
                 Err(e) if is_stuck_error(&e) => {
                     io_fails += 1;
-                    if io_fails == 1 || io_fails % 200 == 0 {
+                    if io_fails == 1 || io_fails.is_multiple_of(200) {
                         log::warn!(
                             "{}: {e} decoding packets ({io_fails} consecutive)",
                             self.path.display()

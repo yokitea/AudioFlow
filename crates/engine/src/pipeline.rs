@@ -273,7 +273,6 @@ pub fn run(mut f: Feeder) {
                     let base = track_start_out(&status, &f.reel, track, f.device_rate);
                     let target = base + frames_at(frame, src_rate, f.device_rate);
 
-                    resampler = resampler_for(src_rate, f.device_rate, ch);
                     if limiter.channels() != ch {
                         limiter.reconfigure(ch, f.device_rate);
                     }

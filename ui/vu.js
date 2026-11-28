@@ -242,7 +242,8 @@
     g.textAlign = 'left';
     g.fillStyle = '#4a3f33';
     var vu = this.vu(this.shown);
-    g.fillText((vu >= 0 ? '+' : '') + vu.toFixed(1) + ' VU', 8, h - 7);
+    // below the dial's left stop the number is meaningless; a real meter just says "off scale"
+    g.fillText(this.shown <= -70 ? '\u2212\u221e VU' : (vu >= 0 ? '+' : '') + vu.toFixed(1) + ' VU', 8, h - 7);
     g.textAlign = 'right';
     g.fillStyle = this.over ? '#a8261f' : '#6b5c49';
     g.fillText(this.peakDb <= -79.5 ? 'TP  -\u221e' : 'TP  ' + this.peakDb.toFixed(1), w - 8, h - 7);

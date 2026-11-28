@@ -1,6 +1,7 @@
 //! Real-library verification, against the user's own FLAC archive.
 //!
-//! Everything here is gated on `AUDIOFLOW_TEST_DIR` (a folder containing FLAC files) because CI has
+//! Everything here is gated on `AUDIOFLOW_TEST_DIR` (one album folder containing FLAC files)
+//! because CI has
 //! no music. Run it locally with:
 //!
 //!     AUDIOFLOW_TEST_DIR="/Volumes/GUDANG/MUSIC/PROGRESSIVE ROCK/PINK FLOYD COLLECTION/Pink Floyd - The Dark Side Of The Moon [50-Anniversary][2023]" \
@@ -171,7 +172,7 @@ fn decoded_pcm_matches_the_streaminfo_md5() {
 #[ignore = "needs a real FLAC folder via AUDIOFLOW_TEST_DIR"]
 fn album_feeds_the_ring_with_exact_gapless_accounting() {
     let root = dir();
-    let reels = library::scan(&root, 4).expect("scan");
+    let reels = library::album(&root).expect("read album folder");
     assert!(
         !reels.is_empty(),
         "scan found no albums in {}",
@@ -333,7 +334,7 @@ fn album_feeds_the_ring_with_exact_gapless_accounting() {
 #[ignore = "needs a real FLAC folder via AUDIOFLOW_TEST_DIR"]
 fn tags_and_geometry_come_from_the_files() {
     let root = dir();
-    let reels = library::scan(&root, 2).unwrap();
+    let reels = library::album(&root).unwrap();
     let r = &reels[0];
     assert!(!r.album.is_empty(), "no album tag found");
     assert!(!r.tracks.is_empty());

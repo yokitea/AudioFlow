@@ -52,7 +52,11 @@
     album: -1,          // selected album index
     snapshot: null,     // last {deck, meters}
     devices: [],
+    currentDevice: '',
+    deviceName: '',
+    shelf: [],
     transport: 'Stopped',
+
     angleL: 0,
     angleR: 0,
     elapsed: 0,
@@ -66,7 +70,7 @@
 
   var toastTimer = 0;
   var infoTimer = 0;
-  var infoHome = 'no folder';
+  var infoHome = 'no shelf yet';
   function toast(msg, isErr) {
     // Informational lines go to the status field, where nothing is covered. Only errors float, and
     // only briefly: a deck panel is a place where overlapping text is worse than a small delay.
@@ -177,10 +181,20 @@
       els.lampClipL.classList.toggle('on', m.true_peak_l > ceil - 0.5);
       els.lampClipR.classList.toggle('on', m.true_peak_r > ceil - 0.5);
 
-      els.srcFormat.textContent = (f.source_bits && BITS[f.source_bits] ? BITS[f.source_bits] : '??') + ' bit ' + (f.resampled ? 'SRC' : 'native');
-      els.srcRate.textContent = f.source_rate ? f.source_rate + ' Hz' : '—';
-      els.devRate.textContent = d.reel_rate ? d.reel_rate + ' Hz · ' + d.channels + 'ch' : '—';
-      els.latency.textContent = d.latency_frames ? Math.round((d.latency_frames / Math.max(1, d.reel_rate)) * 1000) + ' ms' : '—';
+      // An idle DeckState carries placeholder geometry (rate 44100, 0 channels). Showing it reads
+      // as a broken device, so the plate goes to dashes until something is actually loaded.
+      var loaded = state.transport !== 'Stopped' || f.source_rate > 0 || d.channels > 0;
+      if (!loaded) {
+        els.srcFormat.textContent = '—';
+        els.srcRate.textContent = '—';
+        els.devRate.textContent = state.deviceName || '—';
+        els.latency.textContent = '—';
+      } else {
+        els.srcFormat.textContent = (BITS[f.source_bits] || '??') + ' bit ' + (f.resampled ? 'SRC' : 'native');
+        els.srcRate.textContent = f.source_rate ? f.source_rate + ' Hz' : '—';
+        els.devRate.textContent = (f.device_rate || d.reel_rate) + ' Hz · ' + d.channels + 'ch';
+        els.latency.textContent = d.latency_frames ? Math.round((d.latency_frames / Math.max(1, d.reel_rate)) * 1000) + ' ms' : '—';
+      }
     }
   }
 
@@ -280,6 +294,15 @@
       var mt = document.createElement('span');
       mt.className = 'mt';
       mt.textContent = r.tracks.length + 't · ' + khz + 'k/' + r.bits + 'b';
+      var rm = document.createElement('button');
+      rm.className = 'rm';
+      rm.title = 'take this album off the shelf';
+      rm.textContent = '×';
+      rm.addEventListener('click', function (ev) {
+        ev.stopPropagation();
+        removeFromShelf(i);
+      });
+      line.appendChild(rm);
       var line = document.createElement('span');
       line.appendChild(sub);
       line.appendChild(mt);
@@ -288,6 +311,14 @@
       li.addEventListener('click', function () { selectAlbum(i); });
       els.albumList.appendChild(li);
     });
+    if (!state.reels.length) {
+      var empty = document.createElement('li');
+      empty.className = 'empty';
+      empty.textContent = 'Add albums… to line up a shelf';
+      empty.style.cursor = 'default';
+      empty.style.color = '#6b6157';
+      els.albumList.appendChild(empty);
+    }
   }
 
   function selectAlbum(i) {
@@ -403,6 +434,17 @@
 
   // ------------------------------------------------------------------ settings
 
+  function savePrefs() {
+    if (DEMO || !HAS_BRIDGE) return;
+    call('save_prefs', {
+      prefs: {
+        config: cfgFromForm(),
+        device_id: state.currentDevice,
+        shelf: state.shelf || []
+      }
+    }).catch(function () { /* non-fatal: the deck still works, it just forgets */ });
+  }
+
   function cfgFromForm() {
     return {
       trim_db: parseFloat(els.trim.value || '0'),
@@ -421,6 +463,7 @@
     vuL.setReference(c.vu_reference_db);
     vuR.setReference(c.vu_reference_db);
     if (!DEMO) call('set_config', { cfg: c }).catch(function (e) { toast(String(e), true); });
+    savePrefs();
   }
 
   els.trim.addEventListener('input', function () {
@@ -439,56 +482,108 @@
       state.devices = [
         { id: 'demo-1', name: 'Studio DAC (USB)', host: 'CoreAudio', manufacturer: '', rates: [44100, 48000, 88200, 96000, 192000], channels: [2], formats: ['F32'], is_default: true }
       ];
-    } else {
-      call('list_devices').then(function (d) { state.devices = d || []; renderDevices(); })
-        .catch(function (e) { toast(String(e), true); });
+      state.currentDevice = 'demo-1';
+      renderDevices();
       return;
     }
-    renderDevices();
+    call('list_devices').then(function (r) {
+      state.devices = (r && r.devices) || [];
+      state.currentDevice = (r && r.current) || '';
+      renderDevices();
+    }).catch(function (e) { toast(String(e), true); });
   }
 
   function renderDevices() {
     els.deviceSel.textContent = '';
+    var maxRate = function (d) {
+      var m = 0;
+      (d.rates || []).forEach(function (r) { if (r > m) m = r; });
+      return m;
+    };
     state.devices.forEach(function (d) {
       var o = document.createElement('option');
       o.value = d.id;
-      o.textContent = d.name + (d.is_default ? '  (default)' : '') + ' · ' + (d.rates[d.rates.length - 1] || 0) + 'k max';
+      // rates arrive in Hz; the plate wants 192k, not 192000k
+      var khz = maxRate(d) ? (Math.round(maxRate(d) / 100) / 10) + 'k' : 'no rates';
+      o.textContent = d.name + (d.id === state.currentDevice ? '  \u25cf' : (d.is_default ? '  (default)' : '')) +
+        ' \u00b7 ' + khz + ' max \u00b7 ' + (d.formats || []).join('/');
       els.deviceSel.appendChild(o);
     });
+    if (state.currentDevice) {
+      els.deviceSel.value = state.currentDevice;
+      var cur = state.devices.filter(function (d) { return d.id === state.currentDevice; })[0];
+      if (cur) state.deviceName = cur.name;
+    }
     els.deviceSel.onchange = function () {
       if (DEMO) return;
-      call('set_device', { id: els.deviceSel.value }).then(function () { toast('output device changed'); })
-        .catch(function (e) { toast(String(e), true); });
+      call('set_device', { id: els.deviceSel.value }).then(function () {
+        state.currentDevice = els.deviceSel.value;
+        toast('output device changed');
+        renderDevices();
+        savePrefs();
+      }).catch(function (e) {
+        toast(String(e), true);
+        // the engine kept the old device; put the selector back where it belongs
+        renderDevices();
+      });
     };
   }
 
   els.btnOpen.addEventListener('click', function () {
     if (DEMO) { demoLibrary(); return; }
     if (!T.dialog) { toast('folder dialog unavailable', true); return; }
-    T.dialog.open({ directory: true, multiple: false, title: 'Choose your music folder' })
-      .then(function (path) {
-        if (!path) return;
-        els.scanInfo.textContent = 'scanning ' + path + ' …';
-        return call('scan_library', { root: path, maxAlbums: 800 });
+    // multiple: a shelf is a handful of albums picked at once, which is the whole workflow here
+    T.dialog.open({ directory: true, multiple: true, title: 'Choose album folders' })
+      .then(function (picked) {
+        if (!picked) return;
+        var add = Array.isArray(picked) ? picked : [picked];
+        var next = state.shelf.slice();
+        add.forEach(function (p) { if (next.indexOf(p) < 0) next.push(p); });
+        setShelf(next);
       })
       .catch(function (e) { toast(String(e), true); });
   });
+
+  /// Replace the shelf and re-read it. Cheap by design: one folder is a dozen file opens, so even
+  /// ten albums is a fraction of a second, and re-reading keeps the engine's reel list and this
+  /// list's indexes identical (which `load_reel` depends on).
+  function setShelf(dirs) {
+    state.shelf = dirs;
+    infoHome = dirs.length ? dirs.length + ' folder' + (dirs.length > 1 ? 's' : '') + ' on the shelf' : 'no shelf yet';
+    els.scanInfo.textContent = 'reading ' + dirs.length + ' folder(s) …';
+    savePrefs();
+    return call('scan_shelf', { roots: dirs })
+      .then(function () { els.scanInfo.textContent = infoHome; })
+      .catch(function (e) { toast(String(e), true); });
+  }
+
+  function removeFromShelf(i) {
+    var r = state.reels[i];
+    if (!r) return;
+    var next = state.shelf.filter(function (d) { return d !== r.dir; });
+    if (state.album === i) state.album = -1;
+    setShelf(next);
+  }
 
   function bindEvents() {
     if (!T || !T.event) return;
     T.event.listen('audioflow://reels', function (ev) {
       var p = ev.payload || {};
       state.reels = p.reels || [];
-      infoHome = p.albums + ' albums · ' + p.tracks + ' tracks · ' +
-        (p.seconds || 0).toFixed(1) + ' s';
+      infoHome = p.albums + ' album' + (p.albums === 1 ? '' : 's') + ' · ' + p.tracks +
+        ' tracks · ' + (p.seconds || 0).toFixed(2) + ' s';
       els.scanInfo.textContent = infoHome;
       renderAlbums();
       if (state.reels.length) selectAlbum(0);
       toast('library ready');
     });
+
     T.event.listen('audioflow://scan', function (ev) {
       var p = ev.payload || {};
-      if (p.state === 'error') { els.scanInfo.textContent = 'scan failed'; toast(p.error || 'scan failed', true); }
+      if (p.state === 'error') {
+        els.scanInfo.textContent = 'could not read a folder';
+        toast((p.folder || '') + ': ' + (p.error || 'folder unreadable'), true);
+      }
     });
     T.event.listen('audioflow://fatal', function (ev) {
       toast(String(ev.payload || 'engine error'), true);
@@ -614,9 +709,19 @@
 
   // ------------------------------------------------------------------ boot
 
+  function fillForm(c) {
+    els.trim.value = c.trim_db || 0;
+    els.trimVal.textContent = ((c.trim_db || 0) >= 0 ? '+' : '') + (c.trim_db || 0).toFixed(1) + ' dB';
+    els.limOn.checked = !!c.limiter_enabled;
+    els.limCeil.value = c.ceiling_dbtp;
+    els.limLook.value = c.lookahead_ms;
+    els.limRel.value = c.release_ms;
+    els.vuRef.value = c.vu_reference_db;
+    els.bufMs.value = c.buffer_ms;
+  }
+
   function boot() {
     applyConfig();
-    refreshDevices();
     bindEvents();
     startPolling();
     if (DEMO) {
@@ -624,19 +729,30 @@
       infoHome = 'demo mode — no engine attached';
       els.scanInfo.textContent = infoHome;
     } else {
-      // Auto-open the library the environment points at, so launching the deck lands on music
-      // instead of an empty list waiting for a click.
-      call('default_library').then(function (p) {
-        if (!p) return;
-        infoHome = 'scanning ' + p + ' …';
-        els.scanInfo.textContent = infoHome;
-        return call('scan_library', { root: p, maxAlbums: 800 });
+      // Restore last session first (config, device, library), then fall back to the environment.
+      call('load_prefs').then(function (pr) {
+        if (pr && pr.config) {
+          fillForm(pr.config);
+          state.currentDevice = pr.device_id || state.currentDevice;
+          applyConfig();
+        }
+        var shelf = (pr && pr.shelf) || [];
+        if (shelf.length) {
+          return setShelf(shelf);
+        }
+        // nothing saved yet: fall back to the environment, then to a single album folder if that
+        // is what it points at
+        return call('default_library').then(function (p) {
+          if (!p) return;
+          return setShelf([p]);
+        });
       }).catch(function () { });
       call('app_info').then(function (i) {
-        infoHome = 'v' + i.version + ' · ' + i.platform + '/' + i.arch + ' · ' + i.profile;
+        infoHome = 'v' + i.version + ' · ' + i.platform + ' · ' + i.profile;
         els.scanInfo.textContent = infoHome;
       }).catch(function () { });
     }
+    refreshDevices();
     requestAnimationFrame(frame);
     window.addEventListener('resize', function () {
       vuL.resize();

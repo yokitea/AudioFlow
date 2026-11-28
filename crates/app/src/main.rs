@@ -14,11 +14,10 @@
 mod engine_thread;
 
 use engine_thread::{EngineHandle, EngineProxy, Req, Resp};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
 
-use audioflow_engine::device::DeviceInfo;
 use audioflow_engine::model::{DeckState, EngineConfig, Meters};
 
 struct AppState {
@@ -69,13 +68,13 @@ async fn app_info(app: AppHandle) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-async fn list_devices(state: State<'_, AppState>) -> Result<Vec<DeviceInfo>, String> {
+async fn list_devices(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     let p = proxy_of(&state)?;
     let r = tauri::async_runtime::spawn_blocking(move || p.call(Req::ListDevices))
         .await
         .map_err(|e| e.to_string())?;
     match r {
-        Resp::Devices(d) => Ok(d),
+        Resp::Devices(d, current) => Ok(serde_json::json!({"devices": d, "current": current})),
         Resp::Err(e) => Err(e),
         _ => Err("unexpected engine reply".into()),
     }
@@ -86,11 +85,53 @@ async fn set_device(state: State<'_, AppState>, id: String) -> Result<(), String
     oneway(proxy_of(&state)?, Req::SetDevice(id)).await
 }
 
-/// The folder to scan on launch, if the environment says so.
+// ------------------------------------------------------------------- preferences
+//
+// Kept as one small JSON file in the platform config directory rather than in a plugin: the whole
+// surface is three fields, and a plain file is inspectable (`cat ~/Library/Application Support/
+// app.audioflow.deck/audioflow.json`) which matters when a bad saved device id is why the deck
+// opens silent.
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Prefs {
+    config: EngineConfig,
+    device_id: String,
+    /// Album folders, in the order the user lined them up.
+    shelf: Vec<String>,
+}
+
+fn prefs_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_config_dir()
+        .map(|d| d.join("audioflow.json"))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn save_prefs(app: AppHandle, prefs: Prefs) -> Result<(), String> {
+    let p = prefs_path(&app)?;
+    if let Some(dir) = p.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let body = serde_json::to_string_pretty(&prefs).map_err(|e| e.to_string())?;
+    // write-then-rename so a crash mid-write cannot leave a truncated file that fails to parse on
+    // the next launch and silently drops the user's device choice
+    let tmp = p.with_extension("json.tmp");
+    std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn load_prefs(app: AppHandle) -> Option<Prefs> {
+    let p = prefs_path(&app).ok()?;
+    let body = std::fs::read_to_string(p).ok()?;
+    serde_json::from_str(&body).ok()
+}
+
+/// The folder to read on launch, if the environment says so.
 ///
-/// `AUDIOFLOW_LIBRARY=<path> audioflow` opens straight into a library, which matters because the
-/// point of this app is to reach a real archive fast; the folder picker is still there for anyone
-/// who would rather click.
+/// `AUDIOFLOW_LIBRARY=<path>` accepts either one album folder or a parent whose subfolders are
+/// albums, because both are how people actually keep a record collection.
 #[tauri::command]
 async fn default_library() -> Option<String> {
     std::env::var("AUDIOFLOW_LIBRARY")
@@ -99,21 +140,23 @@ async fn default_library() -> Option<String> {
         .filter(|p| !p.is_empty() && std::path::Path::new(p).is_dir())
 }
 
-/// Start a library scan. Not awaited: results arrive as `audioflow://reels`, progress and errors as
-/// `audioflow://scan`. Blocking a command on a 20 000-file walk would look like a hung app.
+/// Read album folders into the deck's shelf. Not awaited: results arrive as `audioflow://reels`,
+/// one delivery per folder, and failures as `audioflow://scan`.
 #[tauri::command]
-async fn scan_library(
+async fn scan_shelf(
     app: AppHandle,
     state: State<'_, AppState>,
-    root: String,
-    max_albums: Option<usize>,
+    roots: Vec<String>,
 ) -> Result<(), String> {
     let g = state
         .engine
         .lock()
         .map_err(|_| "app state lock poisoned".to_string())?;
     let h = g.as_ref().ok_or("engine thread not started")?;
-    h.scan(app, root, max_albums.unwrap_or(800));
+    if roots.is_empty() {
+        return Err("no folder selected".into());
+    }
+    h.scan(app, roots);
     Ok(())
 }
 
@@ -192,8 +235,10 @@ fn main() {
             app_info,
             list_devices,
             set_device,
+            save_prefs,
+            load_prefs,
             default_library,
-            scan_library,
+            scan_shelf,
             load_reel,
             transport,
             seek_track,

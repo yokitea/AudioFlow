@@ -1,9 +1,12 @@
-//! Scan a music folder into reels (albums) with tags, geometry and exact frame counts.
+//! Turn album folders into reels: tags, geometry, exact frame counts.
 //!
-//! Frame counts matter here: `duration_frames` is what the gapless planner adds up to decide where
-//! track 7 starts inside the continuous stream. Anything derived from wall-clock duration
-//! (milliseconds, "0:03 remaining") will drift against the sample-accurate position, so the reel
-//! carries frames and converts to seconds only at the last step.
+//! The unit here is a folder, not a collection. Line up ten albums for one sitting and the work is
+//! ten folder reads; there is no index, no database, no recursive walk of 24 000 files.
+//!
+//! Frame counts matter: `duration_frames` is what the gapless planner adds up to decide where track
+//! 7 starts inside the continuous stream. Anything derived from wall-clock duration (milliseconds,
+//! "0:03 remaining") drifts against the sample-accurate position, so the reel carries frames and
+//! converts to seconds only at the last step.
 
 use std::path::{Path, PathBuf};
 
@@ -187,7 +190,7 @@ fn unknown_bits(path: &Path) -> BitDepth {
     BitDepth::Unknown
 }
 
-/// One album as it will be fed to the deck: ordered, continuous, with the reel total.
+/// One album as it will be fed to the deck: ordered tracks, geometry, and the reel total.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Reel {
     pub album: String,
@@ -203,164 +206,166 @@ pub struct Reel {
     pub continuous: bool,
 }
 
-/// Walk a folder (recursively) and build one `Reel` per album.
+/// Build the reel(s) contained in one folder.
 ///
-/// Grouping prefers the tag album name and falls back to the containing directory, which matches
-/// how people actually store FLAC archives. Tracks are ordered by disc then number; files whose
-/// tag has no number keep filename order, which for a Pink Floyd rip is exactly right because the
-/// filenames are prefixed 01..10.
-pub fn scan(root: &Path, max_albums: usize) -> Result<Vec<Reel>> {
-    let mut files: Vec<PathBuf> = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let rd = match std::fs::read_dir(&dir) {
-            Ok(r) => r,
-            Err(_) => continue,
-        };
-        for e in rd.flatten() {
-            let p = e.path();
-            let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
-            if is_dir {
-                if stack.len() < 4096 {
-                    stack.push(p);
-                }
-            } else if accepted(&p) {
-                files.push(p);
-            }
+/// This is deliberately *not* a library scanner. The deck's job is to line up a handful of albums
+/// for one sitting, so the unit of work is a folder, and the cost is proportional to the tracks on
+/// the album rather than to the size of the archive: about 15 file opens for an album, a couple of
+/// seconds for a shelf of ten.
+///
+/// An earlier revision walked the whole tree recursively, grouped 24 000 files by tag, and took
+/// 845 seconds on a real archive — and the result was worse than slow. Tag-based grouping across a
+/// whole collection invents albums out of single files ("Let It Be" with one track), promotes
+/// catalogue numbers to album titles, and returns an arbitrary `max_albums` slice of them. Folder
+/// grouping is what people actually mean when they say "this album".
+///
+/// Returns one reel when the folder holds audio files, or one reel per audio-bearing subfolder for
+/// box sets (`CD 1`, `Disc 2`, or a discography folder of individual albums).
+pub fn album(dir: &Path) -> Result<Vec<Reel>> {
+    let mut direct: Vec<PathBuf> = Vec::new();
+    let mut subs: Vec<PathBuf> = Vec::new();
+    let rd =
+        std::fs::read_dir(dir).map_err(|e| EngineError::Io(format!("{}: {e}", dir.display())))?;
+    for e in rd.flatten() {
+        let p = e.path();
+        let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        if is_dir {
+            subs.push(p);
+        } else if accepted(&p) {
+            direct.push(p);
         }
     }
-    files.sort();
-    if files.is_empty() {
-        return Ok(Vec::new());
-    }
-    log::info!("scanning {} candidate files", files.len());
 
-    let mut tracks: Vec<TrackInfo> = Vec::with_capacity(files.len());
+    if !direct.is_empty() {
+        let mut v = Vec::with_capacity(1);
+        push_reel(dir, &mut direct, &mut v)?;
+        return Ok(v);
+    }
+
+    // no files here: treat each subfolder that has audio as its own album
+    subs.sort();
+    let mut out: Vec<Reel> = Vec::new();
+    for sub in subs {
+        let mut files: Vec<PathBuf> = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(&sub) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) && accepted(&p) {
+                    files.push(p);
+                }
+            }
+        }
+        if !files.is_empty() {
+            push_reel(&sub, &mut files, &mut out)?;
+        }
+    }
+    Ok(out)
+}
+
+/// True for folder names that label a disc rather than an album: `CD 1`, `cd2`, `Disc 3`,
+/// `LP A`, `Kaset 1`.
+fn looks_like_disc(name: &str) -> bool {
+    let n = name.trim().to_lowercase();
+    let mut parts = n.split(|c: char| !c.is_alphanumeric());
+    let head = parts.next().unwrap_or("");
+    if !matches!(
+        head,
+        "cd" | "disc" | "disk" | "lp" | "cassette" | "kaset" | "vinyl" | "sacd" | "dvd" | "blu"
+    ) {
+        return false;
+    }
+    // must be short: "CD 5" yes, "CD ROM TOOLS" no
+    n.len() <= 12
+}
+
+/// Read a folder's audio files into one ordered reel.
+fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<()> {
+    files.sort();
+    let mut ts: Vec<TrackInfo> = Vec::with_capacity(files.len());
     for (i, f) in files.iter().enumerate() {
         match inspect(f, i as u32) {
-            Ok(t) => tracks.push(t),
+            Ok(t) => ts.push(t),
             Err(e) => {
                 log::debug!("skip {}: {e}", f.display());
             }
         }
-        if i > 8000 && tracks.len() > max_albums * 40 {
-            break;
-        }
-    }
-
-    let mut by_key: std::collections::BTreeMap<(String, String), Vec<TrackInfo>> =
-        Default::default();
-    for t in tracks {
-        let key = (
-            t.album_artist.clone().to_lowercase(),
-            t.album.clone().to_lowercase(),
-        );
-        by_key.entry(key).or_default().push(t);
-    }
-
-    let mut reels: Vec<Reel> = Vec::new();
-    for ((artist, _album_key), mut ts) in by_key.into_iter() {
-        ts.sort_by(|a, b| {
-            (a.disc_no.unwrap_or(1), a.track_no.unwrap_or(9999), &a.path).cmp(&(
-                b.disc_no.unwrap_or(1),
-                b.track_no.unwrap_or(9999),
-                &b.path,
-            ))
-        });
-        for (i, t) in ts.iter_mut().enumerate() {
-            t.index = i as u32;
-        }
-        let album = ts[0].album.clone();
-        let duration_secs = ts.iter().map(|t| t.duration_secs).sum();
-        let sample_rate = ts[0].sample_rate;
-        let bits = ts[0].bit_depth.label().to_string();
-        let codec = ts[0].codec.label().to_string();
-        // A reel is "continuous" when the files sit in one directory and their declared lengths
-        // are exact: the join is then sample-true. Mixed rates still play; they just get resampled.
-        let dir = ts
-            .first()
-            .and_then(|t| Path::new(&t.path).parent())
-            .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let same_dir = ts.iter().all(|t| {
-            Path::new(&t.path)
-                .parent()
-                .map(|p| p.to_string_lossy().into_owned())
-                .as_deref()
-                == Some(dir.as_str())
-        });
-        // "continuous" is a claim about the join, so every part of it has to be checkable:
-        // one directory (no interleaved singles), one sample rate (no resample between tracks),
-        // and container-exact frame counts (so the sum is the real tape length).
-        //
-        // An earlier draft here tested "all one rate" with
-        // `v.iter().map(rate).collect::<Vec<_>>().len() == 1`, which is the *track* count, not the
-        // number of distinct rates — it was false for every album with more than one track, so the
-        // deck's CONTINUOUS lamp could never light on a real library.
-        let same_rate = ts.iter().all(|t| t.sample_rate == sample_rate);
-        let continuous = same_dir && same_rate && ts.iter().all(|t| t.frame_count_exact);
-        reels.push(Reel {
-            album,
-            artist: if ts[0].album_artist.is_empty() {
-                artist
-            } else {
-                ts[0].album_artist.clone()
-            },
-            year: ts[0].year,
-            genre: ts[0].genre.clone(),
-            dir,
-            tracks: ts,
-            duration_secs,
-            sample_rate,
-            bits,
-            codec,
-            continuous,
-        });
-    }
-    reels.sort_by(|a, b| {
-        (
-            a.artist.to_lowercase(),
-            a.year.unwrap_or(0),
-            a.album.to_lowercase(),
-        )
-            .cmp(&(
-                b.artist.to_lowercase(),
-                b.year.unwrap_or(0),
-                b.album.to_lowercase(),
-            ))
-    });
-    reels.truncate(max_albums.max(1));
-    Ok(reels)
-}
-
-/// Build a reel directly from an ordered list of files (playlist / drag-drop).
-pub fn from_paths(paths: &[PathBuf]) -> Result<Reel> {
-    let mut ts = Vec::with_capacity(paths.len());
-    for (i, p) in paths.iter().enumerate() {
-        match inspect(p, i as u32) {
-            Ok(t) => ts.push(t),
-            Err(e) => log::debug!("skip {}: {e}", p.display()),
-        }
     }
     if ts.is_empty() {
-        return Err(EngineError::Unsupported("no playable files".into()));
+        return Ok(());
     }
+
+    // Order by disc, then track number, then filename. Filenames in a real rip start 01..10, which
+    // is the fallback that makes an untagged album come out right without a tag database.
+    ts.sort_by(|a, b| {
+        (a.disc_no.unwrap_or(1), a.track_no.unwrap_or(9999), &a.path).cmp(&(
+            b.disc_no.unwrap_or(1),
+            b.track_no.unwrap_or(9999),
+            &b.path,
+        ))
+    });
+    for (i, t) in ts.iter_mut().enumerate() {
+        t.index = i as u32;
+    }
+
+    // Album name: the tag if the files agree on one, otherwise the folder name. Requiring agreement
+    // is what stops a single stray "Let It Be" tag from becoming a one-track album.
+    let folder_name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+    let tag_album = ts[0].album.clone();
+    let all_agree = !tag_album.is_empty() && ts.iter().all(|t| t.album == tag_album);
+    let mut album_name = if all_agree {
+        tag_album
+    } else {
+        folder_name.clone()
+    };
+    // Box sets put every disc under the same album tag, so six reels would arrive with one name and
+    // the shelf would be unreadable. When the folder itself says which disc it is, that belongs in
+    // the label.
+    if all_agree && looks_like_disc(&folder_name) {
+        album_name.push_str(" · ");
+        album_name.push_str(&folder_name);
+    }
+
+    // Album artist when tagged, otherwise the first track's artist. Not a vote: on a various-artists
+    // folder a majority choice would silently rename the record, and the folder name is already
+    // being used for the album in that case.
+    let artist = if !ts[0].album_artist.is_empty() {
+        ts[0].album_artist.clone()
+    } else {
+        ts.iter()
+            .map(|t| t.artist.clone())
+            .find(|a| !a.is_empty())
+            .unwrap_or_default()
+    };
+    let year = ts.iter().filter_map(|t| t.year).min();
     let duration_secs = ts.iter().map(|t| t.duration_secs).sum();
-    Ok(Reel {
-        album: ts[0].album.clone(),
-        artist: ts[0].album_artist.clone(),
-        year: ts[0].year,
+    let sample_rate = ts[0].sample_rate;
+    let bits = ts[0].bit_depth.label().to_string();
+    let codec = ts[0].codec.label().to_string();
+    // "continuous" is a claim about the join, so every part of it has to be checkable: one
+    // directory (true by construction here), one sample rate (no resample between tracks), and
+    // container-exact frame counts (so the sum is the real tape length).
+    //
+    // An earlier draft tested "all one rate" with `v.iter().map(rate).collect::<Vec<_>>().len() == 1`
+    // — the *track* count, not the number of distinct rates — which was false for every album with
+    // more than one track, so the deck's CONTINUOUS lamp could never light on a real library.
+    let same_rate = ts.iter().all(|t| t.sample_rate == sample_rate);
+    let continuous = same_rate && ts.iter().all(|t| t.frame_count_exact);
+
+    out.push(Reel {
+        album: album_name,
+        artist,
+        year,
         genre: ts[0].genre.clone(),
-        dir: ts[0]
-            .path
-            .rsplit_once('/')
-            .map(|(a, _)| a.to_string())
-            .unwrap_or_default(),
+        dir: dir.to_string_lossy().into_owned(),
         tracks: ts,
         duration_secs,
-        sample_rate: 0,
-        bits: String::new(),
-        codec: String::new(),
-        continuous: true,
-    })
+        sample_rate,
+        bits,
+        codec,
+        continuous,
+    });
+    Ok(())
 }

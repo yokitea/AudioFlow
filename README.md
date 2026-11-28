@@ -45,10 +45,39 @@ near the top. 0 VU is the alignment level (`vu_reference_db`, default -18 dBFS),
 
 ```bash
 ./scripts/dev.sh                      # engine tests, then the deck
-AUDIOFLOW_LIBRARY=/path/to/music ./scripts/dev.sh
+AUDIOFLOW_LIBRARY=/path/to/an/album ./scripts/dev.sh
 ./scripts/verify.sh                   # every claim in this file, checked
 ./scripts/build.sh                    # release build (+ bundle if tauri-cli is installed)
 ```
+
+## There is no library, on purpose
+
+The unit is **a folder = an album**. "Add albums…" takes a handful of folders (up to whatever you
+line up for this sitting), each becomes a reel on the shelf, click one to play it. A box-set folder
+(`CD 1` … `CD 6`) becomes one reel per disc, labelled.
+
+Measured on real folders:
+
+```
+Pink Floyd - The Dark Side Of The Moon [50-Anniversary][2023]   1 reel  /  10 tracks  in 0.48 s
+Frank Zappa - 200 Motels (50th Anniversary Edition)             6 reels / 173 tracks  in 0.26 s
+```
+
+An earlier revision walked the whole archive recursively, grouped 24 468 files by tag, and took
+**845 seconds** — and the output was worse than slow: single files became "albums", catalogue numbers
+became album titles, and `max_albums` returned an arbitrary slice of the mess. A player that wants
+ten records does not need an index of 24 000.
+
+Settings (config, output device, shelf) persist to the platform config directory:
+
+```
+~/Library/Application Support/app.audioflow.deck/audioflow.json      macOS
+%APPDATA%\app.audioflow.deck\audioflow.json                          Windows
+~/.config/app.audioflow.deck/audioflow.json                           Linux
+```
+
+Written as a temp file then renamed, because a half-written prefs file that fails to parse would
+silently forget which output device you chose.
 
 Requirements: Rust (stable, 1.85+), and on Linux `libgtk-3-dev libwebkit2gtk-4.1-dev
 libsoup-3.0-dev libasound2-dev libxdo-dev cmake nasm`. No Node, no `node_modules`: the UI is plain
@@ -138,9 +167,12 @@ metering path allocates, locks, or can block a 256-sample deadline.
 
 ## Known limits
 
-- `ui/` is a single window with no persistence yet: settings reset on quit.
-- Playlists, shuffle, and crossfade are not implemented. Gapless *within* an album is; a crossfade
-  between albums would be a different feature and is deliberately absent (it would alter samples).
+- No playlists, shuffle, or crossfade. Gapless *within* an album is implemented; a crossfade between
+  albums would be a different feature and is deliberately absent (it would alter samples).
+- The shelf has no sorting or search. Ten folders is the design point; if you want more than that,
+  this is the wrong tool and a jukebox is the right one.
+- Removing a folder from the shelf re-reads the rest (a few hundred milliseconds), which keeps the
+  engine's reel list and the UI's indexes identical — `load_reel` addresses by index.
 - Only the default output device can be opened on Linux under PipeWire when a session is already
   holding it; pick the device in the console.
 - DSD/DSF is not decoded. SACP/ISO images are out of scope.

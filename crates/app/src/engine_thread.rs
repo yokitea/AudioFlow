@@ -20,12 +20,12 @@ use std::thread::JoinHandle;
 use tauri::Emitter;
 
 use audioflow_engine::device::DeviceInfo;
-use audioflow_engine::library::{scan, Reel};
+use audioflow_engine::library::{album, Reel};
 use audioflow_engine::model::{DeckState, EngineConfig, Meters, TrackInfo};
-use audioflow_engine::{Player, Result as EResult};
+use audioflow_engine::Player;
 
 pub enum Req {
-    /// Reels delivered by a finished scan.
+    /// Reels delivered by the shelf reader, replaced wholesale after every folder.
     SetReels(Vec<Reel>),
     ListDevices,
     SetDevice(String),
@@ -47,7 +47,9 @@ pub enum Req {
 
 pub enum Resp {
     Ok,
-    Devices(Vec<DeviceInfo>),
+    /// The device list plus the id the engine is actually using, so the UI can preselect it
+    /// instead of guessing from "is_default" (which is the OS default, not this app's choice).
+    Devices(Vec<DeviceInfo>, String),
     State(Box<DeckState>, Box<Meters>),
     Err(String),
 }
@@ -117,10 +119,10 @@ impl EngineHandle {
         self.proxy.clone()
     }
 
-    /// Scan `root` on a worker thread. Never runs on the engine thread: a 20 000 file FLAC archive
-    /// takes long enough that transport controls would freeze behind it.
-    pub fn scan(&self, app: tauri::AppHandle, root: String, max_albums: usize) {
-        start_scan(app, self.proxy.tx.clone(), root, max_albums);
+    /// Read `dirs` on a worker thread. Never runs on the engine thread: the first folder may be on
+    /// a spindle that has to spin up, and transport controls must not wait for it.
+    pub fn scan(&self, app: tauri::AppHandle, dirs: Vec<String>) {
+        start_shelf(app, self.proxy.tx.clone(), dirs);
     }
 
     pub fn shutdown(&self) {
@@ -175,7 +177,7 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
             *reels = r;
             Resp::Ok
         }
-        Req::ListDevices => Resp::Devices(p.devices().to_vec()),
+        Req::ListDevices => Resp::Devices(p.devices().to_vec(), p.device_id().to_string()),
         Req::SetDevice(id) => match p.set_device(&id) {
             Ok(()) => Resp::Ok,
             Err(e) => fail(e),
@@ -233,41 +235,44 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
     }
 }
 
-/// Scan a folder on a worker thread. Progress and results are events; the reels are also handed to
-/// the engine thread so `Load` can index them without a second scan.
-fn start_scan(app: tauri::AppHandle, tx: Sender<Packet>, root: String, max_albums: usize) {
+/// Read a shelf of album folders on a worker thread.
+///
+/// One folder at a time, delivering the reels it found before moving on: an album is a dozen file
+/// reads, so the first record is on screen in well under a second even if the shelf has ten and the
+/// drive is spinning up. There is no recursive walk anywhere in this app on purpose — see
+/// `library::album`.
+fn start_shelf(app: tauri::AppHandle, tx: Sender<Packet>, dirs: Vec<String>) {
     std::thread::spawn(move || {
-        let _ = app.emit(
-            "audioflow://scan",
-            serde_json::json!({"state": "start", "root": root}),
-        );
         let t0 = std::time::Instant::now();
-        let out: EResult<Vec<Reel>> = scan(std::path::Path::new(&root), max_albums);
-        match out {
-            Ok(reels) => {
-                let n = reels.len();
-                let tracks: usize = reels.iter().map(|r| r.tracks.len()).sum();
-                let _ = tx.send(Packet {
-                    req: Req::SetReels(reels.clone()),
-                    reply: None,
-                });
-                let _ = app.emit(
-                    "audioflow://reels",
-                    serde_json::json!({
-                        "albums": n,
-                        "tracks": tracks,
-                        "seconds": t0.elapsed().as_secs_f64(),
-                        "reels": reels,
-                    }),
-                );
-                log::debug!("scan delivered {n} albums / {tracks} tracks");
+        let mut all: Vec<Reel> = Vec::new();
+        for d in &dirs {
+            match album(std::path::Path::new(d)) {
+                Ok(mut v) => {
+                    let n: usize = v.iter().map(|r| r.tracks.len()).sum();
+                    println!("  {d}: {} reel(s), {n} tracks", v.len());
+                    all.append(&mut v);
+                }
+                Err(e) => {
+                    let _ = app.emit(
+                        "audioflow://scan",
+                        serde_json::json!({"state": "error", "folder": d, "error": e.to_string()}),
+                    );
+                }
             }
-            Err(e) => {
-                let _ = app.emit(
-                    "audioflow://scan",
-                    serde_json::json!({"state": "error", "error": e.to_string()}),
-                );
-            }
+            // progressive: hand what we have to the engine and to the UI after every folder
+            let _ = tx.send(Packet {
+                req: Req::SetReels(all.clone()),
+                reply: None,
+            });
+            let _ = app.emit(
+                "audioflow://reels",
+                serde_json::json!({
+                    "albums": all.len(),
+                    "tracks": all.iter().map(|r| r.tracks.len()).sum::<usize>(),
+                    "seconds": t0.elapsed().as_secs_f64(),
+                    "reels": all,
+                }),
+            );
         }
     });
 }

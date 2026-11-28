@@ -407,6 +407,7 @@ body {
 .btn {
   appearance: none;
   cursor: pointer;
+  white-space: nowrap;
   border-radius: 5px;
   padding: 8px 12px;
   font: 600 10px ui-monospace, "SF Mono", Menlo, monospace;
@@ -508,6 +509,19 @@ body {
   align-items: stretch;
   gap: 2px;
 }
+
+.rm {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #6b6157;
+  font: 12px/1 ui-monospace, Menlo, monospace;
+  cursor: pointer;
+  padding: 0 3px;
+  margin-left: 4px;
+  border-radius: 3px;
+}
+.rm:hover { color: #ffd9d0; background: #4a1c16; border-color: #0a0908; }
 .list li.album > span:last-child { display: flex; justify-content: space-between; gap: 8px; width: 100%; min-width: 0; }
 .list li.album .sub { flex: 1 1 auto; min-width: 0; }
 .albumitem { flex-direction: column; gap: 1px; }
@@ -539,6 +553,13 @@ body {
   box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.8);
 }
 .sel option { background: #14120f; color: #e3c88e; }
+
+/* native number spinners sit on top of the unit label at this width; the fields are stepped by
+   the Apply button anyway, and arrow-key editing still works */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
+.fld input { width: 62px; }
 
 .knobrow { display: flex; align-items: center; gap: 10px; }
 .num { font: 11px ui-monospace, Menlo, monospace; color: #e3c88e; min-width: 56px; text-align: right; }

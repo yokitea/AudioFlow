@@ -36,7 +36,7 @@ pub mod player;
 pub mod resampler;
 
 pub use error::{EngineError, Result};
-pub use library::{inspect as inspect_file, scan as scan_library, Reel};
+pub use library::{album as album_at, inspect as inspect_file, Reel};
 pub use meter::MeterCells;
 pub use model::{
     db_to_lin, lin_to_db, BitDepth, Codec, DeckState, EngineConfig, Hertz, Meters, PipelineFacts,

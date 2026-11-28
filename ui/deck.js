@@ -471,8 +471,13 @@
 
   // ------------------------------------------------------------------ settings
 
+  // Nothing may be written to the preference file until the previous session has actually been
+  // read back. `applyConfig()` runs during restore, and at that moment the shelf is still the empty
+  // starting value — so saving there wrote an empty shelf over the one just loaded, and every
+  // launch quietly erased the folders the user had put on it.
+  var prefsLoaded = false;
   function savePrefs() {
-    if (DEMO || !HAS_BRIDGE) return;
+    if (DEMO || !HAS_BRIDGE || !prefsLoaded) return;
     call('save_prefs', {
       prefs: {
         config: cfgFromForm(),
@@ -783,6 +788,7 @@
           state.currentDevice = pr.device_id || state.currentDevice;
           applyConfig();
         }
+        prefsLoaded = true;
         var shelf = (pr && pr.shelf) || [];
         if (shelf.length) {
           return setShelf(shelf);
@@ -793,7 +799,7 @@
           if (!p) return;
           return setShelf([p]);
         });
-      }).catch(function () { });
+      }).catch(function () { prefsLoaded = true; });
       call('app_info').then(function (i) {
         infoHome = 'v' + i.version + ' · ' + i.platform + ' · ' + i.profile;
         els.scanInfo.textContent = infoHome;

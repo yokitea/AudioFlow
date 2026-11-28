@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::decoder::FileStream;
+use crate::decoder::Source;
 use crate::limiter::{LimiterReport, PeakGuard};
 use crate::model::{db_to_lin, EngineConfig, Hertz, PipelineFacts, TrackInfo, Transport};
 use crate::resampler::Resampler;
@@ -185,7 +185,7 @@ pub fn run(mut f: Feeder) {
     let ch = f.device_channels as usize;
     let cap = f.ring_capacity_samples.max(4096);
 
-    let mut current: Option<FileStream> = None;
+    let mut current: Option<Source> = None;
     let mut cur_rate: Hertz = f.device_rate;
     let mut cur_ch: usize = ch;
     let mut track_ix: usize = 0;
@@ -228,7 +228,7 @@ pub fn run(mut f: Feeder) {
                         continue;
                     };
                     status.set_transport(Transport::Seeking);
-                    let new_stream = match FileStream::open_track(&ti) {
+                    let new_stream = match Source::open(&ti) {
                         Ok(s) => s,
                         Err(e) => {
                             *status.error.lock() = Some(format!("seek: {e}"));
@@ -294,7 +294,7 @@ pub fn run(mut f: Feeder) {
                 continue;
             }
             let ti = f.reel[track_ix].clone();
-            match FileStream::open_track(&ti) {
+            match Source::open(&ti) {
                 Ok(s) => {
                     cur_rate = s.sample_rate();
                     cur_ch = s.channels();

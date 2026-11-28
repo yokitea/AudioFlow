@@ -28,6 +28,8 @@ pub enum BitDepth {
     S32,
     /// 32 bit float source.
     F32,
+    /// 1-bit DSD, at the DSD bit rate. Not a PCM word length.
+    Dsd,
     /// Could not be determined.
     #[default]
     Unknown,
@@ -41,6 +43,7 @@ impl BitDepth {
             BitDepth::S24 => "24",
             BitDepth::S32 => "32",
             BitDepth::F32 => "32f",
+            BitDepth::Dsd => "DSD",
             BitDepth::Unknown => "??",
         }
     }
@@ -66,6 +69,8 @@ pub enum Codec {
     Aac,
     Vorbis,
     Opus,
+    /// DSD, converted to PCM on the fly. Never bit-transparent: the conversion is filtering.
+    Dsd,
 }
 
 impl Codec {
@@ -77,6 +82,7 @@ impl Codec {
             Codec::Mp3 => "MP3",
             Codec::Aac => "AAC",
             Codec::Vorbis => "VORBIS",
+            Codec::Dsd => "DSD",
             Codec::Opus => "OPUS",
             Codec::Other => "??",
         }
@@ -133,6 +139,10 @@ pub struct TrackInfo {
     pub encoder_padding: u32,
     /// Frames to take from the file. `None` reads the whole file.
     pub range: Option<FrameRange>,
+    /// For a DSD file, the bit rate (2 822 400 for DSD64). Zero means the file is PCM, and
+    /// `sample_rate` is then the file's real rate. For DSD, `sample_rate` is the rate the
+    /// decimator leaves behind (bit rate / 8), which is what the rest of the pipeline resamples.
+    pub dsd_rate: Hertz,
     /// True when the container guarantees an exact sample count (FLAC / WAV / AIFF / ALAC).
     pub frame_count_exact: bool,
 }
@@ -203,6 +213,8 @@ pub struct PipelineFacts {
     pub source_rate: Hertz,
     pub device_rate: Hertz,
     pub source_bits: BitDepth,
+    /// True when the source is DSD. The decimation is filtering, so `bit_perfect` cannot hold.
+    pub dsd: bool,
 }
 
 /// Live metering values, one set per channel plus aggregate flags.

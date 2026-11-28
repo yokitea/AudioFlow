@@ -447,6 +447,75 @@ impl FileStream {
     }
 }
 
+/// What the pipeline reads: a PCM file, or a DSD file converted to PCM as it goes.
+///
+/// Both arms expose the same handful of methods because the pipeline must not care which it has —
+/// gapless accounting and the ring are the same maths either way. The DSD arm reports the rate the
+/// CIC leaves behind (`dsd_rate / 8`), so the polyphase resampler sees an ordinary hi-res PCM stream.
+pub enum Source {
+    Pcm(FileStream),
+    Dsd(Box<crate::dsd::PcmStream>),
+}
+
+impl Source {
+    pub fn open(t: &crate::model::TrackInfo) -> Result<Self> {
+        let path = std::path::Path::new(&t.path);
+        // A DSD file whose header we cannot read is not retried as PCM: that would hand the pipeline
+        // garbage that looks like a decoded file.
+        if crate::dsd::looks_like_dsd(path) {
+            return Ok(Source::Dsd(Box::new(crate::dsd::PcmStream::open(path)?)));
+        }
+        FileStream::open_track(t).map(Source::Pcm)
+    }
+
+    pub fn read_frames(&mut self, out: &mut Vec<f32>, want: usize) -> Result<usize> {
+        match self {
+            Source::Pcm(s) => s.read_frames(out, want),
+            Source::Dsd(s) => s.read_frames(out, want),
+        }
+    }
+    pub fn position(&self) -> u64 {
+        match self {
+            Source::Pcm(s) => s.position(),
+            Source::Dsd(s) => s.position(),
+        }
+    }
+    pub fn seek_frame(&mut self, f: u64) -> Result<u64> {
+        match self {
+            Source::Pcm(s) => s.seek_frame(f),
+            Source::Dsd(s) => s.seek_frame(f),
+        }
+    }
+    pub fn sample_rate(&self) -> Hertz {
+        match self {
+            Source::Pcm(s) => s.sample_rate(),
+            Source::Dsd(s) => s.sample_rate(),
+        }
+    }
+    pub fn channels(&self) -> usize {
+        match self {
+            Source::Pcm(s) => s.channels(),
+            Source::Dsd(s) => s.channels(),
+        }
+    }
+    pub fn is_eof(&self) -> bool {
+        match self {
+            Source::Pcm(s) => s.is_eof(),
+            Source::Dsd(s) => s.is_eof(),
+        }
+    }
+    pub fn is_dsd(&self) -> bool {
+        matches!(self, Source::Dsd(_))
+    }
+    /// The DSD bit rate, for the display. Zero for PCM.
+    pub fn dsd_rate(&self) -> Hertz {
+        match self {
+            Source::Pcm(_) => 0,
+            Source::Dsd(s) => s.dsd_rate(),
+        }
+    }
+}
+
 /// Open a file just far enough to learn its geometry (used by the scanner and the planner).
 pub fn inspect(path: &Path) -> Result<SourceInfo> {
     Ok(FileStream::open(path)?.info)

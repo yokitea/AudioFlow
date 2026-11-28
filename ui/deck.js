@@ -42,7 +42,8 @@
     toast: $('toast')
   };
 
-  var BITS = { S16: '16', S20: '20', S24: '24', S32: '32', F32: '32f', Unknown: '??' };
+  function khzOf(r) { return r >= 1000 ? Math.round(r / 1000) : r; }
+  var BITS = { S16: '16', S20: '20', S24: '24', S32: '32', F32: '32f', Dsd: 'DSD', Unknown: '??' };
 
   var vuL = new window.VuMeter(els.vuL, 'L');
   var vuR = new window.VuMeter(els.vuR, 'R');
@@ -173,7 +174,9 @@
       var m = snap.meters, d = snap.deck, f = d.pipeline;
       paintPath(d, m, f);
       els.lampPower.classList.toggle('on', state.transport !== 'Stopped');
-      els.lampBit.classList.toggle('on', !!f.bit_perfect);
+      // DSD reaching the DAC is the result of filtering, so the transparency lamp stays off even
+      // when the device happens to run at the decimator's own rate.
+      els.lampBit.classList.toggle('on', !!f.bit_perfect && !f.dsd);
       els.lampGuard.classList.toggle('on', !!d.limiter_engaged || !!m.over);
       els.lampOverL.classList.toggle('on', m.vu_l > -55);
       els.lampOverR.classList.toggle('on', m.vu_r > -55);
@@ -190,8 +193,15 @@
         els.devRate.textContent = state.deviceName || '—';
         els.latency.textContent = '—';
       } else {
-        els.srcFormat.textContent = (BITS[f.source_bits] || '??') + ' bit ' + (f.resampled ? 'SRC' : 'native');
-        els.srcRate.textContent = f.source_rate ? f.source_rate + ' Hz' : '—';
+        if (f.dsd) {
+          // the decimator already divided the bit rate by 8, so say what went in and what came out
+          els.srcFormat.textContent = 'DSD \u2192 ' + khzOf(f.source_rate) + 'k PCM';
+        } else {
+          els.srcFormat.textContent = (BITS[f.source_bits] || '??') + ' bit ' + (f.resampled ? 'SRC' : 'native');
+        }
+        els.srcRate.textContent = f.source_rate
+          ? (f.dsd ? '2.8 MHz bits' : f.source_rate + ' Hz')
+          : '—';
         els.devRate.textContent = (f.device_rate || d.reel_rate) + ' Hz · ' + d.channels + 'ch';
         els.latency.textContent = d.latency_frames ? Math.round((d.latency_frames / Math.max(1, d.reel_rate)) * 1000) + ' ms' : '—';
       }
@@ -213,7 +223,10 @@
     els.stOut.classList.toggle('act', active);
     els.stOut.classList.toggle('cold', active);
     if (!active) { els.pathTail.textContent = 'idle'; return; }
-    if (f.bit_perfect) {
+    if (f.dsd) {
+      els.stDecode.classList.add('act');
+      els.pathTail.textContent = 'DSD \u2192 PCM \u00b7 CIC5 \u00b7 ' + f.source_rate + ' Hz';
+    } else if (f.bit_perfect) {
       els.pathTail.textContent = 'bit-exact \u00b7 ' + f.source_rate + ' Hz \u2192 ' + f.device_rate + ' Hz';
     } else if (f.resampled) {
       els.pathTail.textContent = 'polyphase SRC \u00b7 ' + f.source_rate + ' \u2192 ' + f.device_rate + ' Hz';

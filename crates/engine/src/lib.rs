@@ -27,6 +27,7 @@
 pub mod decoder;
 #[cfg(feature = "output")]
 pub mod device;
+pub mod dsd;
 pub mod error;
 pub mod library;
 pub mod limiter;

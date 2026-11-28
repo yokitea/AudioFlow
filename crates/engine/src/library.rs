@@ -21,7 +21,7 @@ use crate::model::{BitDepth, Codec, FrameRange, Hertz, TrackInfo};
 /// Extensions the engine can decode. Case-insensitive.
 pub const ACCEPTED: &[&str] = &[
     "flac", "wav", "wave", "aif", "aiff", "aifc", "caf", "alac", "m4a", "mp4", "mp3", "mp2", "aac",
-    "ogg", "oga", "opus", "wv",
+    "ogg", "oga", "opus", "wv", "dsf", "dff", "dif",
 ];
 
 fn accepted(path: &Path) -> bool {
@@ -37,10 +37,14 @@ fn str_of(tag: &Tag, key: ItemKey) -> String {
 
 /// Read tags + geometry for one file.
 pub fn inspect(path: &Path, index: u32) -> Result<TrackInfo> {
+    if crate::dsd::looks_like_dsd(path) {
+        return inspect_dsd(path, index);
+    }
     // Geometry from the decoder: exact, and the same source the audio will come from.
     let src = decoder::inspect(path)?;
     let mut info = TrackInfo {
         range: None,
+        dsd_rate: 0,
         path: path.to_string_lossy().into_owned(),
         index,
         artist: String::new(),
@@ -258,6 +262,11 @@ pub fn album(dir: &Path) -> Result<Vec<Reel>> {
         push_reel(dir, &mut direct, &mut v)?;
         return Ok(v);
     }
+    if subs.is_empty() {
+        if let Some(note) = unplayable_note(dir) {
+            return Err(EngineError::Unsupported(note));
+        }
+    }
 
     // no files here: treat each subfolder that has audio as its own album
     subs.sort();
@@ -293,6 +302,34 @@ pub fn album(dir: &Path) -> Result<Vec<Reel>> {
         }
     }
     Ok(out)
+}
+
+/// A folder that holds something recognisable but undecodable deserves a sentence, not a shrug.
+fn unplayable_note(dir: &Path) -> Option<String> {
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            e.path()
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.to_ascii_lowercase())
+        })
+        .collect();
+    if names.iter().any(|e| e == "iso" || e == "img") {
+        Some("SACD image found, and the DSD on a SACD is usually DST-compressed, which this engine cannot decode. Extract to .dsf with sacd_extract and add that folder.".into())
+    } else if names.iter().any(|e| e == "dff" || e == "dif") {
+        Some(
+            "DSDIFF found but its payload is DST-compressed, which this engine cannot decode"
+                .into(),
+        )
+    } else if names.iter().any(|e| e == "mps" || e == "vob" || e == "aob") {
+        Some("DVD-Audio MLP is not a supported codec here".into())
+    } else if names.iter().any(|e| e == "dsf") {
+        Some("DSF files present but their headers could not be read".into())
+    } else {
+        None
+    }
 }
 
 fn ext_is(path: &Path, want: &str) -> bool {
@@ -388,6 +425,7 @@ fn reel_from_cue(dir: &Path, sheet: &Path) -> Result<Reel> {
             encoder_padding: 0,
             frame_count_exact: true,
             range: Some(range),
+            dsd_rate: 0,
         };
         out_tracks.push(ti);
     }
@@ -660,6 +698,34 @@ fn unquote(s: &str) -> String {
     s.trim().trim_matches('"').to_string()
 }
 
+/// DSD metadata comes from the container header, not a tag library: lofty has no DSF reader and
+/// the tags DSF does carry are a Sony-defined subset.
+fn inspect_dsd(path: &Path, index: u32) -> Result<TrackInfo> {
+    let src = crate::dsd::DsdStream::open(path)?;
+    let d = src.info();
+    if d.channels == 0 || d.rate == 0 {
+        return Err(EngineError::Unsupported(format!(
+            "{}: DSD header has no rate or channels",
+            path.display()
+        )));
+    }
+    let frames = d.bits / crate::dsd::CIC_RATIO as u64;
+    Ok(TrackInfo {
+        path: path.to_string_lossy().into_owned(),
+        index,
+        codec: Codec::Dsd,
+        bit_depth: BitDepth::Dsd,
+        // the rate the decimator outputs, which is what the resampler sees
+        sample_rate: d.rate / crate::dsd::CIC_RATIO as u32,
+        channels: d.channels as u16,
+        duration_frames: frames,
+        duration_secs: d.seconds(),
+        dsd_rate: d.rate,
+        frame_count_exact: true,
+        ..Default::default()
+    })
+}
+
 /// True for folder names that label a disc rather than an album: `CD 1`, `cd2`, `Disc 3`,
 /// `LP A`, `Kaset 1`.
 fn looks_like_disc(name: &str) -> bool {
@@ -743,7 +809,12 @@ fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<(
     let year = ts.iter().filter_map(|t| t.year).min();
     let duration_secs = ts.iter().map(|t| t.duration_secs).sum();
     let sample_rate = ts[0].sample_rate;
-    let bits = ts[0].bit_depth.label().to_string();
+    let bits = if ts[0].dsd_rate != 0 {
+        // "DSD64" beats "176400/DSD": the family is the thing a person recognises
+        crate::dsd::dsd_family(ts[0].dsd_rate)
+    } else {
+        ts[0].bit_depth.label().to_string()
+    };
     let codec = ts[0].codec.label().to_string();
     // "continuous" is a claim about the join, so every part of it has to be checkable: one
     // directory (true by construction here), one sample rate (no resample between tracks), and

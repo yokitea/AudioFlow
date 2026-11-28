@@ -50,6 +50,53 @@ AUDIOFLOW_LIBRARY=/path/to/an/album ./scripts/dev.sh
 ./scripts/build.sh                    # release build (+ bundle if tauri-cli is installed)
 ```
 
+## Cue sheets
+
+If the folder has a `.cue`, the sheet decides what the album is — it is not treated as one more
+file. Tracks become frame windows inside the image file (CUE times are `mm:ss:ff` at 75 frames per
+second), so the joins are sectors inside one file rather than file boundaries, which is how a real
+CD rip is gapless. Multi-file sheets, `REM DATE`/`GENRE`, hidden-track `INDEX 00`, quoted titles with
+spaces, and UTF-8 or cp1252 bytes are handled. A sheet pointing at a missing file falls back to the
+folder's own files rather than showing an empty album.
+
+The property the test checks: concatenating the windows is **bit-identical** to decoding the image
+once, and every track ends exactly where the next begins.
+
+## DSD
+
+`.dsf` and uncompressed DSDIFF (`.dff`) play. The path is: container → 1-bit stream at 2.8224 MHz
+(DSD64) → **5-stage CIC decimator, R = 8** → the same verified polyphase resampler → device.
+
+The CIC is there because a 29.4:1 decimation with a windowed sinc would need thousands of taps per
+phase; five cascaded integrator-comb stages do the first 8:1 with five integer adds per input sample.
+
+Measured, from the impulse response against the closed form
+`((sin(pi R f / fs)) / (R sin(pi f / fs)))^5`:
+
+```
+   1000 Hz  |H| =   0.9999  theory   0.9999  diff -0.000 dB
+   5000 Hz  |H| =   0.9984  theory   0.9984  diff -0.000 dB
+  10000 Hz  |H| =   0.9935  theory   0.9935  diff -0.000 dB
+  15000 Hz  |H| =   0.9855  theory   0.9855  diff -0.000 dB
+  20000 Hz  |H| =   0.9743  theory   0.9743  diff -0.000 dB     (-0.23 dB droop)
+```
+
+and end-to-end, a 1 kHz tone encoded as density into a real `.dsf`: **-6.19 dBFS** against a -6.02
+target (peak exactly ±0.500, 129 k frames/second consumed at 96 kHz device clock, `resampled=true`).
+
+So: DSD is **not** bit-transparent — it is being filtered, and the deck's transparency lamp stays off
+and the path strip reads `DSD → PCM · CIC5` whatever the device rate. The -0.23 dB passband droop at
+20 kHz for DSD64 is inherent to a single CIC stage; DSD128 gives -0.06 dB. A droop-compensating stage
+is on the list, not implemented.
+
+**Not supported, and said out loud instead of guessed at:**
+
+- **DST compression** (`CMPR DST `, most SACD rips). Needs a lossless DSD entropy decoder. Opening
+  one returns an error naming the chunk.
+- **SACD `.iso`** images: usually DST. `album()` on such a folder returns the explanation, and
+  `sacd_extract -s2 -fDSF` produces a folder this player can read.
+- **DVD-Audio MLP**. Needs a Meridian Lossless Packing decoder.
+
 ## There is no library, on purpose
 
 The unit is **a folder = an album**. "Add albums…" takes a handful of folders (up to whatever you
@@ -175,7 +222,9 @@ metering path allocates, locks, or can block a 256-sample deadline.
   engine's reel list and the UI's indexes identical — `load_reel` addresses by index.
 - Only the default output device can be opened on Linux under PipeWire when a session is already
   holding it; pick the device in the console.
-- DSD/DSF is not decoded. SACP/ISO images are out of scope.
+- DSD reaches the DAC as PCM. **DoP** (DSD-over-PCM bitstreaming, which needs the device to sit at
+  exactly 176.4/352.8 kHz and would bypass the decimator) is not implemented, and neither is native
+  DSD via ASIO. SACD `.iso` and DST-compressed `.dff` are detected and refused with a reason.
 - The bundle step needs `cargo install tauri-cli`; without it `scripts/build.sh` still produces a
   runnable binary.
 - Cross-compiling is not set up: build on each OS (CI does exactly that, three platforms per push).

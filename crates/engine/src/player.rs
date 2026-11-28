@@ -125,6 +125,7 @@ impl Player {
             f.source_rate = rate;
             f.device_rate = plan.rate;
             f.source_bits = reel[0].bit_depth;
+            f.dsd = reel[0].dsd_rate != 0;
             f.channel_adapted = plan.channels != ch;
             f.gain_applied = self.config.trim_db.abs() > 1e-6;
             f.limiter_engaged = false;

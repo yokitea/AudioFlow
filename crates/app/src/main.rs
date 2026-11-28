@@ -159,9 +159,9 @@ async fn pick_album_folders(app: AppHandle) -> Result<Vec<String>, String> {
             let v = paths
                 .unwrap_or_default()
                 .into_iter()
-                .filter_map(|p| match p {
-                    FilePath::Path(p) => Some(p.to_string_lossy().into_owned()),
-                    FilePath::Url(u) => Some(u.to_string()),
+                .map(|p| match p {
+                    FilePath::Path(p) => p.to_string_lossy().into_owned(),
+                    FilePath::Url(u) => u.to_string(),
                 })
                 .collect();
             let _ = tx.send(v);

@@ -146,6 +146,11 @@ impl Resampler {
         TAPS - 1 - CENTRE
     }
 
+    /// Width of the data this instance filters. Must match the buffer handed to `process`.
+    pub fn channels(&self) -> usize {
+        self.ch
+    }
+
     pub fn ratio(&self) -> (usize, usize) {
         (self.ratio.l, self.ratio.m)
     }

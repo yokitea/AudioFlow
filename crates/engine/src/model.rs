@@ -198,6 +198,13 @@ pub struct DeckState {
     pub gain_reduction_db: f32,
     /// True while the limiter is actively catching peaks.
     pub limiter_engaged: bool,
+    /// Device frames replaced by silence since playback started, because the ring ran dry.
+    pub underrun_frames: FramePos,
+    /// The rate the output device's own clock reports, when it will say. Different from the feed
+    /// rate means the DAC and the pipeline disagree about time, which is a pitch error.
+    pub device_clock_hz: Hertz,
+    /// Ring depth at the last callback, in device frames.
+    pub ring_fill_frames: u32,
 }
 
 /// Facts about which processing stages the signal actually passed through. This is what
@@ -207,6 +214,13 @@ pub struct PipelineFacts {
     pub resampled: bool,
     pub gain_applied: bool,
     pub limiter_engaged: bool,
+    /// Device frames replaced by silence since playback started, because the ring ran dry.
+    pub underrun_frames: FramePos,
+    /// The rate the output device's own clock reports, when it will say. Different from the feed
+    /// rate means the DAC and the pipeline disagree about time, which is a pitch error.
+    pub device_clock_hz: Hertz,
+    /// Ring depth at the last callback, in device frames.
+    pub ring_fill_frames: u32,
     pub channel_adapted: bool,
     /// Set when the device is running at the source rate with no DSP active.
     pub bit_perfect: bool,

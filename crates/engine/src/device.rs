@@ -347,29 +347,112 @@ impl Devices {
                 .default_output_config()
                 .map_err(|e| EngineError::Device(format!("default config: {e}")))?,
         };
-        let exact_rate = chosen.sample_rate() == source_rate;
-        let cfg = chosen.config();
-        let rate = cfg.sample_rate;
-        let plan = Plan {
-            device_id: id,
-            device_name: desc_name,
-            config: StreamConfig {
-                channels: if chosen.channels() >= 1 {
-                    cfg.channels
-                } else {
-                    2
-                },
-                sample_rate: rate,
-                buffer_size: cpal::BufferSize::Default,
-            },
-            sample_format: chosen.sample_format(),
-            rate,
-            channels: cfg.channels,
-            source_rate,
-            needs_resample: !exact_rate || rate != source_rate,
-            bits,
-        };
+        let plan = make_plan(&device, id, desc_name, &chosen, source_rate, bits);
         Ok(plan)
+    }
+
+    /// The rate the device's clock is actually running at right now. On macOS this reads the HAL
+    /// device's nominal sample rate, on Windows the audio engine's shared-mode format. `None` when
+    /// the backend will not say.
+    pub fn current_rate(&self, device_id: &str) -> Option<Hertz> {
+        let device = self
+            .device_by_id(device_id)
+            .or_else(|| self.default_device())?;
+        let cfg = device.default_output_config().ok()?;
+        let r = cfg.sample_rate();
+        if r >= 8_000 {
+            Some(r)
+        } else {
+            None
+        }
+    }
+
+    /// A plan pinned to `rate` — used when the hardware's own clock disagrees with whatever the
+    /// scorer would have chosen. Whatever is playing has to be built for the rate the DAC actually
+    /// runs at; nothing else about the choice matters as much.
+    pub fn plan_pinned(
+        &self,
+        device_id: &str,
+        rate: Hertz,
+        source_rate: Hertz,
+        source_channels: u16,
+        bits: BitDepth,
+    ) -> Result<Plan> {
+        let device = self
+            .device_by_id(device_id)
+            .or_else(|| self.default_device())
+            .ok_or(EngineError::NoDevice)?;
+        let desc_name = device
+            .description()
+            .map(|d| d.name().to_string())
+            .unwrap_or_else(|_| "output".into());
+        let id = device.id().map(|i| i.to_string()).unwrap_or_default();
+
+        // Prefer a supported configuration that can carry the pinned rate with the source's channel
+        // count; if the device cannot, fall back to its current default and keep the rate.
+        let mut pick: Option<SupportedStreamConfig> = None;
+        let mut any: Option<SupportedStreamConfig> = None;
+        let ranges: Vec<SupportedStreamConfigRange> = device
+            .supported_output_configs()
+            .map(|i| i.collect())
+            .unwrap_or_default();
+        for c in ranges.iter() {
+            let c2 = match c.clone().try_with_sample_rate(rate) {
+                Some(c2) => c2,
+                None => continue,
+            };
+            if any.is_none() {
+                any = Some(c2.clone());
+            }
+            if c2.channels() == source_channels {
+                pick = Some(c2.clone());
+            }
+        }
+        let chosen = match pick.or(any) {
+            Some(c) => c,
+            None => device
+                .default_output_config()
+                .map_err(|e| EngineError::Device(format!("default config: {e}")))?,
+        };
+        let mut plan = make_plan(&device, id, desc_name, &chosen, source_rate, bits);
+        plan.config.sample_rate = rate;
+        plan.rate = rate;
+        plan.needs_resample = rate != source_rate;
+        Ok(plan)
+    }
+}
+
+/// Assemble a plan from the configuration that won. Lives in one place so a pinned plan and a
+/// scored plan cannot drift apart.
+fn make_plan(
+    device: &cpal::Device,
+    device_id: String,
+    device_name: String,
+    chosen: &SupportedStreamConfig,
+    source_rate: Hertz,
+    bits: BitDepth,
+) -> Plan {
+    let _ = device;
+    let cfg = chosen.config();
+    let rate = chosen.sample_rate();
+    Plan {
+        device_id,
+        device_name,
+        config: StreamConfig {
+            channels: if chosen.channels() >= 1 {
+                cfg.channels
+            } else {
+                2
+            },
+            sample_rate: cfg.sample_rate,
+            buffer_size: cpal::BufferSize::Default,
+        },
+        sample_format: chosen.sample_format(),
+        rate,
+        channels: cfg.channels,
+        source_rate,
+        needs_resample: rate != source_rate,
+        bits,
     }
 }
 

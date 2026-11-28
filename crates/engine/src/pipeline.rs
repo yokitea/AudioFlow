@@ -67,6 +67,13 @@ pub struct FeedStatus {
     pub limiter_in_tp_db: AtomicU32,
     pub limiter_engaged: AtomicBool,
     pub caught_peaks: AtomicU64,
+    /// Device frames the callback had to pad with silence because the ring was short. This is the
+    /// number that turns "the feed thread is too slow" into something visible: a callback rate of
+    /// exactly `device_rate` looks perfectly healthy while half of it is zeros.
+    pub underrun_frames: AtomicU64,
+    /// Frames available in the ring the last time the callback asked, so the deck can show whether
+    /// the feeder is keeping ahead of the DAC instead of just keeping up.
+    pub ring_fill_frames: AtomicU32,
     pub starts: parking_lot::Mutex<Vec<u64>>,
     pub facts: parking_lot::Mutex<PipelineFacts>,
     pub error: parking_lot::Mutex<Option<String>>,
@@ -88,6 +95,8 @@ impl FeedStatus {
             limiter_in_tp_db: AtomicU32::new((-144.0f32).to_bits()),
             limiter_engaged: AtomicBool::new(false),
             caught_peaks: AtomicU64::new(0),
+            underrun_frames: AtomicU64::new(0),
+            ring_fill_frames: AtomicU32::new(0),
             starts: parking_lot::Mutex::new(vec![0]),
             facts: parking_lot::Mutex::new(PipelineFacts::default()),
             error: parking_lot::Mutex::new(None),
@@ -173,6 +182,20 @@ pub struct Feeder {
     pub device_channels: u16,
 }
 
+/// A resampler matched to one source rate feeding `rate_out` on `channels`-wide data.
+///
+/// The channel count must be the width of the data handed to `process`, which is the *device*
+/// channel count: `adapt` has already mixed down by then. Building it from the source's channel
+/// count instead makes it index the buffer with the wrong stride, which turns a surround file on a
+/// stereo output into shuffled samples.
+fn resampler_for(cur_rate: Hertz, rate_out: Hertz, channels: usize) -> Option<Resampler> {
+    if cur_rate == rate_out {
+        None
+    } else {
+        Resampler::new(cur_rate, rate_out, channels.max(1)).ok()
+    }
+}
+
 /// Run the feeder until told to quit.
 pub fn run(mut f: Feeder) {
     let status = f.status.clone();
@@ -184,6 +207,12 @@ pub fn run(mut f: Feeder) {
 
     let ch = f.device_channels as usize;
     let cap = f.ring_capacity_samples.max(4096);
+    // The ring is addressed in samples but everything above it counts frames. Comparing one against
+    // the other (as an earlier draft did) made the throttle fire at twice the fill it meant on a
+    // stereo device, so the writer was already past full by the time it paused — and every block
+    // that did not fit was silently dropped. Music with holes punched in it sounds sped up and
+    // shredded, while every counter in the deck still reads exactly right.
+    let cap_frames = cap / ch.max(1);
 
     let mut current: Option<Source> = None;
     let mut cur_rate: Hertz = f.device_rate;
@@ -198,6 +227,9 @@ pub fn run(mut f: Feeder) {
     limiter.set_ceiling_db(f.config.ceiling_dbtp);
     limiter.set_lookahead_ms(f.config.lookahead_ms);
     let mut resampler: Option<Resampler> = None;
+    // Frames produced but not yet accepted by the ring. Nothing is ever discarded for lack of room:
+    // the tail waits here until the device has taken what came before it.
+    let mut pending: Vec<f32> = Vec::new();
 
     let mut seq: u64 = status.seq_written.load(Ordering::Relaxed);
     let mut album: u64 = status.pos.load(Ordering::Relaxed);
@@ -241,11 +273,7 @@ pub fn run(mut f: Feeder) {
                     let base = track_start_out(&status, &f.reel, track, f.device_rate);
                     let target = base + frames_at(frame, src_rate, f.device_rate);
 
-                    resampler = if src_rate != f.device_rate {
-                        Resampler::new(src_rate, f.device_rate, src_ch.max(1)).ok()
-                    } else {
-                        None
-                    };
+                    resampler = resampler_for(src_rate, f.device_rate, ch);
                     if limiter.channels() != ch {
                         limiter.reconfigure(ch, f.device_rate);
                     }
@@ -262,6 +290,9 @@ pub fn run(mut f: Feeder) {
                     current = Some(stream);
                     cur_rate = src_rate;
                     cur_ch = src_ch;
+                    // A seek starts a fresh filter run on purpose: the old history belongs to audio
+                    // the listener has moved away from.
+                    resampler = resampler_for(src_rate, f.device_rate, ch);
                     track_ix = track;
                     status.track.store(track as u32, Ordering::Relaxed);
 
@@ -301,11 +332,25 @@ pub fn run(mut f: Feeder) {
                     current = Some(s);
                     fails = 0;
                     status.starts.lock().record(track_ix, album);
-                    resampler = if cur_rate != f.device_rate {
-                        Resampler::new(cur_rate, f.device_rate, cur_ch.max(1)).ok()
-                    } else {
-                        None
+                    // Only build a resampler when there is not one already running at this ratio.
+                    // Replacing it would zero the filter history, and the first dozen or so frames of
+                    // the new track would be the filter settling instead of music: an audible hiccup
+                    // on every join, which is precisely what gapless is supposed to prevent. The end
+                    // of track pass above already flushed and dropped it when the ratio changed.
+                    // Compare reduced ratios: `ratio()` answers "2 in, 1 out" for 192 kHz to
+                    // 96 kHz, not the raw numbers, so comparing against the rates never matches and
+                    // every join silently rebuilt the filter.
+                    let want = crate::resampler::Ratio::new(cur_rate, f.device_rate)
+                        .ok()
+                        .map(|r| (r.l, r.m));
+                    let keep = match (resampler.as_ref(), want) {
+                        (Some(r), Some(w)) => r.ratio() == w && r.channels() == ch,
+                        (None, _) => cur_rate == f.device_rate,
+                        (_, None) => false,
                     };
+                    if !keep {
+                        resampler = resampler_for(cur_rate, f.device_rate, ch);
+                    }
                     if limiter.channels() != ch {
                         limiter.reconfigure(ch, f.device_rate);
                     }
@@ -429,7 +474,26 @@ pub fn run(mut f: Feeder) {
         let rep = limiter.process(&staged, &mut limited, out_frames);
         publish_limiter(&status, rep);
 
-        let pushed = write_ring(&mut f.producer, &limited, ch) as u64;
+        // Anything still owed from the previous block goes in first, so the tape never skips.
+        if !pending.is_empty() {
+            let n = write_ring(&mut f.producer, &pending, ch);
+            if n == 0 {
+                std::thread::sleep(std::time::Duration::from_micros(400));
+                continue;
+            }
+            pending.drain(..n * ch);
+            seq += n as u64;
+            album += n as u64;
+            status.seq_written.store(seq, Ordering::Relaxed);
+            if !pending.is_empty() {
+                continue;
+            }
+        }
+        let pushed = write_ring(&mut f.producer, &limited, ch);
+        if pushed < out_frames {
+            pending.extend_from_slice(&limited[pushed * ch..out_frames * ch]);
+        }
+        let pushed = pushed as u64;
         seq += pushed;
         album += pushed;
         status.seq_written.store(seq, Ordering::Relaxed);
@@ -442,7 +506,7 @@ pub fn run(mut f: Feeder) {
 
         // ---------- throttle --------------------------------------------------------
         let fill = seq.saturating_sub(status.seq_consumed.load(Ordering::Relaxed));
-        if fill + BLOCK_FRAMES as u64 * 2 >= cap as u64 {
+        if fill + BLOCK_FRAMES as u64 * 2 >= cap_frames as u64 {
             std::thread::sleep(std::time::Duration::from_micros(500));
         }
     }

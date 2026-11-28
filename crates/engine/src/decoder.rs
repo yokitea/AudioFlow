@@ -19,6 +19,17 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{TimeBase, Timestamp};
 
+/// How many consecutive read/decode failures one `read_frames` call tolerates before reporting the
+/// file unusable. Long enough to ride out a transient on a spinning USB drive, short enough that a
+/// dead source cannot park the feed thread while the deck pretends to be playing.
+const STUCK_READ_LIMIT: u32 = 600;
+
+/// The two error kinds symphonia uses for "this source is not giving me data" — as opposed to
+/// `ResetRequired`, which is a recoverable codec resync and is handled by resetting.
+fn is_stuck_error(e: &Error) -> bool {
+    matches!(e, Error::IoError(_) | Error::DecodeError(_))
+}
+
 use crate::error::{EngineError, Result};
 use crate::model::{BitDepth, Codec, Hertz};
 
@@ -286,6 +297,13 @@ impl FileStream {
             None => want_frames,
         };
         if want_frames == 0 {
+            log::warn!(
+                "{}: window exhausted at pos {} (start {:?} len {:?})",
+                self.path.display(),
+                self.pos,
+                self.region_start,
+                self.region_len
+            );
             self.eof = true;
             return Ok(0);
         }
@@ -304,11 +322,24 @@ impl FileStream {
             frames_written += 1;
         }
 
+        // Symphonia reports a stuck or unreadable source as an error on every call rather than by
+        // ending the stream. Looping on it without a bound parks this thread inside the decode call
+        // forever: the ring drains, the callback pads silence, and the deck plays nothing while every
+        // meter looks alive. Failures are counted, logged, and given a hard limit.
+        let mut io_fails = 0u32;
+
         // 2. Pull whole decoded packets until satisfied or out of data.
         while frames_written < want_frames && !self.eof {
             let packet = match self.format.next_packet() {
                 Ok(Some(p)) => p,
                 Ok(None) => {
+                    log::warn!(
+                        "{}: packet stream ended at pos {} ({} frames delivered, region {:?})",
+                        self.path.display(),
+                        self.pos,
+                        frames_written,
+                        self.region_len
+                    );
                     self.eof = true;
                     break;
                 }
@@ -316,16 +347,47 @@ impl FileStream {
                     self.decoder.reset();
                     continue;
                 }
-                Err(Error::IoError(_)) | Err(Error::DecodeError(_)) => continue,
+                Err(e) if is_stuck_error(&e) => {
+                    io_fails += 1;
+                    if io_fails == 1 || io_fails % 200 == 0 {
+                        log::warn!(
+                            "{}: {e} reading packets ({io_fails} consecutive)",
+                            self.path.display()
+                        );
+                    }
+                    if io_fails >= STUCK_READ_LIMIT {
+                        return Err(EngineError::Decode(format!(
+                            "{}: {e} after {io_fails} consecutive reads",
+                            self.path.display()
+                        )));
+                    }
+                    continue;
+                }
                 Err(e) => return Err(EngineError::Decode(e.to_string())),
             };
+            io_fails = 0;
             if packet.track_id != self.track_id {
                 continue;
             }
 
             let decoded = match self.decoder.decode(&packet) {
                 Ok(d) => d,
-                Err(Error::IoError(_)) | Err(Error::DecodeError(_)) => continue,
+                Err(e) if is_stuck_error(&e) => {
+                    io_fails += 1;
+                    if io_fails == 1 || io_fails % 200 == 0 {
+                        log::warn!(
+                            "{}: {e} decoding packets ({io_fails} consecutive)",
+                            self.path.display()
+                        );
+                    }
+                    if io_fails >= STUCK_READ_LIMIT {
+                        return Err(EngineError::Decode(format!(
+                            "{}: {e} after {io_fails} consecutive packet decodes",
+                            self.path.display()
+                        )));
+                    }
+                    continue;
+                }
                 Err(Error::ResetRequired) => {
                     self.decoder.reset();
                     continue;

@@ -222,7 +222,18 @@
     els.stFold.classList.toggle('act', active && !!f.channel_adapted);
     els.stOut.classList.toggle('act', active);
     els.stOut.classList.toggle('cold', active);
+    // Two things that make the deck lie to the ear while every meter still looks healthy: the DAC's
+    // clock disagreeing with the feed rate (everything shifts in pitch), and the ring running dry
+    // (silence stitched into the music). Neither shows up in a VU needle, so both get said in words.
+    var clockBad = d.device_clock_hz > 0 && d.device_clock_hz !== f.device_rate;
+    els.stOut.classList.toggle('warn', clockBad);
+    if (d.underrun_frames > 0) els.stFold.classList.add('warn');
     if (!active) { els.pathTail.textContent = 'idle'; return; }
+    if (clockBad) {
+      els.pathTail.textContent = 'CLOCK ' + (d.device_clock_hz / 1000).toFixed(1) + ' kHz \u00b7 feed '
+        + (f.device_rate / 1000).toFixed(1) + ' kHz \u2014 pitch will be off';
+      return;
+    }
     if (f.dsd) {
       els.stDecode.classList.add('act');
       els.pathTail.textContent = 'DSD \u2192 PCM \u00b7 CIC5 \u00b7 ' + f.source_rate + ' Hz';
@@ -236,6 +247,9 @@
       els.pathTail.textContent = 'channel fold';
     } else {
       els.pathTail.textContent = m.over ? 'guard at ceiling' : 'guard armed, silent';
+    }
+    if (d.underrun_frames > 0) {
+      els.pathTail.textContent += ' \u00b7 lost ' + Math.round(d.underrun_frames / (f.device_rate || 1) * 100) / 100 + ' s';
     }
   }
 

@@ -14,21 +14,38 @@ use audioflow_engine::Player;
 fn main() {
     let mut args = std::env::args().skip(1);
     let path = args.next().unwrap_or_else(|| {
-        eprintln!("usage: play <audio file> [seconds]");
+        eprintln!("usage: play <audio file | album folder> [seconds]");
         std::process::exit(2);
     });
     let secs: f64 = args.next().map(|s| s.parse().unwrap_or(3.0)).unwrap_or(3.0);
 
-    let info = match inspect(Path::new(&path), 1) {
-        Ok(i) => i,
-        Err(e) => {
-            eprintln!("cannot inspect {path}: {e}");
-            std::process::exit(1);
+    // A folder becomes a reel, so this can show what happens at the joins between tracks — the
+    // place where a restarted filter or a dropped block turns up as a click or a hole.
+    let reel: Vec<audioflow_engine::TrackInfo> = if Path::new(&path).is_dir() {
+        match audioflow_engine::library::album(Path::new(&path)) {
+            Ok(r) => r.into_iter().next().map(|reel| reel.tracks).unwrap_or_default(),
+            Err(e) => {
+                eprintln!("cannot read album {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        match inspect(Path::new(&path), 1) {
+            Ok(i) => vec![i],
+            Err(e) => {
+                eprintln!("cannot inspect {path}: {e}");
+                std::process::exit(1);
+            }
         }
     };
+    let info = reel[0].clone();
     println!(
         "{} — {} Hz, {} ch, {:?}, {} frames ({:.2} s)",
-        info.title,
+        if reel.len() > 1 {
+            format!("{} tracks, first: {}", reel.len(), info.title)
+        } else {
+            info.title.clone()
+        },
         info.sample_rate,
         info.channels,
         info.bit_depth,
@@ -44,7 +61,7 @@ fn main() {
             .find(|d| d.is_default)
             .map(|d| d.name.clone())
     );
-    if let Err(e) = p.load_reel(&[info]) {
+    if let Err(e) = p.load_reel(&reel) {
         eprintln!("load failed: {e}");
         std::process::exit(1);
     }
@@ -93,9 +110,16 @@ fn main() {
     let st = p.deck_state();
     let f = p.facts();
     println!(
-        "  ran {:.2} s of wall clock, {} frames consumed, device {} Hz, source {} Hz, resampled={}, channel_adapted={}, caught_peaks={}",
-        st.elapsed_secs, st.album_position_frames, f.device_rate, f.source_rate, f.resampled,
-        f.channel_adapted, p.meters().caught_peaks
+        "  ran {:.2} s of wall clock, {} frames consumed, device {} Hz, source {} Hz, resampled={}, channel_adapted={}, caught_peaks={}, UNDERRUN_FRAMES={}, ring_fill={} frames",
+        st.elapsed_secs,
+        st.album_position_frames,
+        f.device_rate,
+        f.source_rate,
+        f.resampled,
+        f.channel_adapted,
+        p.meters().caught_peaks,
+        st.underrun_frames,
+        st.ring_fill_frames
     );
     p.stop().ok();
 }

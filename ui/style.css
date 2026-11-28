@@ -293,6 +293,9 @@ body {
 }
 .stage.act.cold { color: #cfe6d2; background: #1c3a22; border-color: #0a0908; box-shadow: none; }
 .stage.act.red { color: #ffdcd4; background: #6a1c14; border-color: #0a0908; box-shadow: 0 0 10px rgba(226, 74, 52, 0.4); }
+/* amber means the stage is doing something the ear will hear as damage: a DAC clock that disagrees
+   with the feed rate, or a ring that ran dry and stitched silence into the music */
+.stage.act.warn { color: #2a1c05; background: #ffb400; border-color: #0a0908; box-shadow: 0 0 10px rgba(255, 180, 0, 0.4); }
 
 .arrow { color: #4f483f; font-size: 9px; }
 

@@ -14,7 +14,7 @@ use cpal::{FromSample, SizedSample};
 use crate::device::{carries_losslessly, DeviceInfo, Devices, Plan};
 use crate::error::{EngineError, Result};
 use crate::meter::{MeterBank, MeterCells};
-use crate::model::{DeckState, EngineConfig, Meters, PipelineFacts, TrackInfo, Transport};
+use crate::model::{DeckState, EngineConfig, Hertz, Meters, PipelineFacts, TrackInfo, Transport};
 use crate::pipeline::{self, Cmd, FeedStatus, Feeder};
 
 pub struct Player {
@@ -28,6 +28,10 @@ pub struct Player {
     feeder: Option<JoinHandle<()>>,
     stream: Option<cpal::Stream>,
     plan: Option<Plan>,
+    /// The rate the output device's own clock reported after the stream was opened, 0 when unknown.
+    /// Compared against the feed rate on the deck, because when these disagree the pitch is wrong
+    /// no matter how clean everything upstream is.
+    device_clock: Hertz,
 }
 
 impl Default for Player {
@@ -60,6 +64,7 @@ impl Player {
             feeder: None,
             stream: None,
             plan: None,
+            device_clock: 0,
         }
     }
 
@@ -110,11 +115,86 @@ impl Player {
         self.reel = reel.to_vec();
 
         let (rate, ch) = pipeline::reel_geometry(reel, None);
-        let plan = self
+        let mut plan = self
             .devices
             .plan(&self.device_id, rate, ch, reel[0].bit_depth)?;
-        let dch = plan.channels as usize;
 
+        // The planned rate is a request, not a fact. CoreAudio can leave the hardware on its own
+        // clock — another process holding the device, a Bluetooth route locked at 44.1 kHz, a
+        // display-audio path that advertises 96 kHz and never runs there — and then the callback is
+        // driven at a rate the ring was not built for. Data meant for 96 kHz played by a 44.1 kHz
+        // clock is not a small accuracy loss: the pitch rises by the ratio and music stops sounding
+        // like music. So the stream is opened, the device's real clock is read back, and if it
+        // disagrees the whole pipeline is rebuilt around the clock the hardware actually uses.
+        for attempt in 0..2u32 {
+            let built = match self.build_for(reel, rate, ch, &plan) {
+                Ok(b) => b,
+                Err(e) => {
+                    return Err(e);
+                }
+            };
+            self.plan = Some(plan.clone());
+            self.status = Some(built.3.clone());
+            self.cells = Some(built.4.clone());
+            self.tx = Some(built.2.clone());
+            self.feeder = Some(built.1);
+            self.stream = Some(built.0);
+
+            let actual = self.devices.current_rate(&plan.device_id);
+            self.device_clock = actual.unwrap_or(plan.rate);
+            if attempt == 0 && actual == Some(plan.rate) || actual.is_none() {
+                return Ok(());
+            }
+            if attempt == 0 {
+                if let Some(clock) = actual {
+                    if clock == plan.rate {
+                        return Ok(());
+                    }
+                    log::warn!(
+                        "{} reports {} Hz but its clock runs at {} Hz; rebuilding the pipeline at {} Hz",
+                        plan.device_name,
+                        plan.rate,
+                        clock,
+                        clock
+                    );
+                    self.shutdown();
+                    plan = self.devices.plan_pinned(
+                        &plan.device_id,
+                        clock,
+                        rate,
+                        ch,
+                        reel[0].bit_depth,
+                    )?;
+                    continue;
+                }
+                return Ok(());
+            }
+            log::error!(
+                "{} still reports a {} Hz clock after replanning; audio will play at the wrong pitch",
+                plan.device_name,
+                plan.rate
+            );
+            return Ok(());
+        }
+        Ok(())
+    }
+
+    /// Assemble ring + feeder + output stream for one plan. Kept whole because the plan can change
+    /// underneath a retry and every piece has to agree with it.
+    fn build_for(
+        &self,
+        reel: &[TrackInfo],
+        src_rate: u32,
+        src_channels: u16,
+        plan: &Plan,
+    ) -> Result<(
+        cpal::Stream,
+        std::thread::JoinHandle<()>,
+        Sender<Cmd>,
+        Arc<FeedStatus>,
+        Arc<MeterCells>,
+    )> {
+        let dch = plan.channels as usize;
         let status = FeedStatus::new();
         status.device_rate.store(plan.rate, Ordering::Relaxed);
         status
@@ -122,18 +202,17 @@ impl Player {
             .store(plan.channels as u32, Ordering::Relaxed);
         {
             let mut f = status.facts.lock();
-            f.source_rate = rate;
+            f.source_rate = src_rate;
             f.device_rate = plan.rate;
             f.source_bits = reel[0].bit_depth;
             f.dsd = reel[0].dsd_rate != 0;
-            f.channel_adapted = plan.channels != ch;
+            f.channel_adapted = plan.channels != src_channels;
             f.gain_applied = self.config.trim_db.abs() > 1e-6;
-            f.limiter_engaged = false;
             f.resampled = plan.needs_resample;
             f.bit_perfect = !plan.needs_resample
                 && !f.channel_adapted
                 && self.config.is_passive()
-                && carries_losslessly(&plan, reel[0].bit_depth);
+                && carries_losslessly(plan, reel[0].bit_depth);
         }
         {
             let mut st = status.starts.lock();
@@ -173,15 +252,16 @@ impl Player {
         let cells = Arc::new(MeterCells::new());
         let mut bank = MeterBank::new(dch, plan.rate);
         bank.cells = cells.clone();
-        let stream = build_stream(&self.devices, &self.device_id, &plan, ring_rx, fs, bank)?;
-
-        self.plan = Some(plan);
-        self.status = Some(status);
-        self.cells = Some(cells);
-        self.tx = Some(tx);
-        self.feeder = Some(handle);
-        self.stream = Some(stream);
-        Ok(())
+        let stream = match build_stream(&self.devices, &self.device_id, plan, ring_rx, fs, bank) {
+            Ok(st) => st,
+            Err(e) => {
+                status.set_transport(Transport::Stopped);
+                let _ = tx.send(Cmd::Quit);
+                let _ = handle.join();
+                return Err(e);
+            }
+        };
+        Ok((stream, handle, tx, status, cells))
     }
 
     pub fn play(&mut self) -> Result<()> {
@@ -360,6 +440,7 @@ impl Player {
                 transport: Transport::Stopped,
                 duration_secs,
                 reel_rate: self.plan.as_ref().map(|p| p.rate).unwrap_or(44100),
+                device_clock_hz: self.device_clock,
                 ..Default::default()
             };
         };
@@ -397,6 +478,9 @@ impl Player {
             pipeline: *st.facts.lock(),
             gain_reduction_db: f32::from_bits(st.limiter_red_db.load(Ordering::Relaxed)),
             limiter_engaged: st.limiter_engaged.load(Ordering::Relaxed),
+            underrun_frames: st.underrun_frames.load(Ordering::Relaxed),
+            device_clock_hz: self.device_clock,
+            ring_fill_frames: st.ring_fill_frames.load(Ordering::Relaxed),
         }
     }
 
@@ -596,6 +680,12 @@ fn callback<T>(
     inter.resize(frames * ch, 0.0);
     let (got, _) = cons.pop_partial_slice(&mut inter[..frames * ch]);
     let real = got.len() / ch; // underrun tail is already silent
+    if real < frames {
+        st.underrun_frames
+            .fetch_add((frames - real) as u64, Ordering::Relaxed);
+    }
+    st.ring_fill_frames
+        .store((cons.slots() / ch.max(1)) as u32, Ordering::Relaxed);
     for f in 0..frames {
         for c in 0..ch {
             data[(at + f) * ch + c] = T::from_sample(inter[f * ch + c]);

@@ -1,0 +1,617 @@
+//! The player: device + stream + feeder lifecycle, and the API the UI talks to.
+//!
+//! One session = one output stream + one feeder thread over one reel. Transport commands go over a
+//! channel so nothing on the audio path can ever be blocked by the UI thread.
+
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use cpal::traits::{DeviceTrait, StreamTrait};
+use cpal::{FromSample, SizedSample};
+
+use crate::device::{carries_losslessly, DeviceInfo, Devices, Plan};
+use crate::error::{EngineError, Result};
+use crate::meter::{MeterBank, MeterCells};
+use crate::model::{DeckState, EngineConfig, Meters, PipelineFacts, TrackInfo, Transport};
+use crate::pipeline::{self, Cmd, FeedStatus, Feeder};
+
+pub struct Player {
+    devices: Devices,
+    device_id: String,
+    reel: Vec<TrackInfo>,
+    config: EngineConfig,
+    status: Option<Arc<FeedStatus>>,
+    cells: Option<Arc<MeterCells>>,
+    tx: Option<Sender<Cmd>>,
+    feeder: Option<JoinHandle<()>>,
+    stream: Option<cpal::Stream>,
+    plan: Option<Plan>,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Player {
+    pub fn new() -> Player {
+        let devices = Devices::scan().unwrap_or_else(|e| {
+            log::warn!("device scan failed: {e}");
+            Devices::empty()
+        });
+        let device_id = devices
+            .list
+            .iter()
+            .find(|d| d.is_default)
+            .or_else(|| devices.list.first())
+            .map(|d| d.id.clone())
+            .unwrap_or_default();
+        Player {
+            devices,
+            device_id,
+            reel: Vec::new(),
+            config: EngineConfig::default(),
+            status: None,
+            cells: None,
+            tx: None,
+            feeder: None,
+            stream: None,
+            plan: None,
+        }
+    }
+
+    pub fn devices(&self) -> &[DeviceInfo] {
+        &self.devices.list
+    }
+
+    pub fn rescan_devices(&mut self) {
+        self.devices = Devices::scan().unwrap_or_else(|_| Devices::empty());
+    }
+
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    pub fn plan(&self) -> Option<&Plan> {
+        self.plan.as_ref()
+    }
+
+    pub fn config(&self) -> EngineConfig {
+        self.config
+    }
+
+    pub fn reel(&self) -> &[TrackInfo] {
+        &self.reel
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.status.as_ref().and_then(|s| s.error.lock().clone())
+    }
+
+    fn send(&self, c: Cmd) -> Result<()> {
+        match self.tx.as_ref() {
+            Some(tx) => tx
+                .send(c)
+                .map_err(|e| EngineError::Stream(format!("cmd: {e}"))),
+            None => Err(EngineError::NotPlaying),
+        }
+    }
+
+    /// Prepare a reel (an album, or any ordered list of files) for continuous playback. The
+    /// session is not started until [`Player::play`].
+    pub fn load_reel(&mut self, reel: &[TrackInfo]) -> Result<()> {
+        if reel.is_empty() {
+            return Err(EngineError::Empty);
+        }
+        self.shutdown();
+        self.reel = reel.to_vec();
+
+        let (rate, ch) = pipeline::reel_geometry(reel, None);
+        let plan = self
+            .devices
+            .plan(&self.device_id, rate, ch, reel[0].bit_depth)?;
+        let dch = plan.channels as usize;
+
+        let status = FeedStatus::new();
+        status.device_rate.store(plan.rate, Ordering::Relaxed);
+        status
+            .channels
+            .store(plan.channels as u32, Ordering::Relaxed);
+        {
+            let mut f = status.facts.lock();
+            f.source_rate = rate;
+            f.device_rate = plan.rate;
+            f.source_bits = reel[0].bit_depth;
+            f.channel_adapted = plan.channels != ch;
+            f.gain_applied = self.config.trim_db.abs() > 1e-6;
+            f.limiter_engaged = false;
+            f.resampled = plan.needs_resample;
+            f.bit_perfect = !plan.needs_resample
+                && !f.channel_adapted
+                && self.config.is_passive()
+                && carries_losslessly(&plan, reel[0].bit_depth);
+        }
+        {
+            let mut st = status.starts.lock();
+            st.clear();
+            let mut acc = 0u64;
+            for t in reel {
+                st.push(acc);
+                acc += pipeline::frames_at(t.duration_frames, t.sample_rate.max(1), plan.rate);
+            }
+        }
+
+        let cap = pipeline::ring_capacity(plan.rate, self.config.buffer_ms);
+        let ring = pipeline::RingHandles::new(dch, cap);
+        let pipeline::RingHandles {
+            tx: ring_tx,
+            rx: ring_rx,
+            capacity_samples,
+        } = ring;
+        let (tx, rx) = channel::<Cmd>();
+
+        let feeder = Feeder {
+            reel: reel.to_vec(),
+            status: status.clone(),
+            producer: ring_tx,
+            ring_capacity_samples: capacity_samples,
+            rx,
+            config: self.config,
+            device_rate: plan.rate,
+            device_channels: plan.channels,
+        };
+        let fs = status.clone();
+        let handle = std::thread::Builder::new()
+            .name("audioflow-feeder".into())
+            .spawn(move || pipeline::run(feeder))
+            .map_err(|e| EngineError::Stream(format!("feeder thread: {e}")))?;
+
+        let cells = Arc::new(MeterCells::new());
+        let mut bank = MeterBank::new(dch, plan.rate);
+        bank.cells = cells.clone();
+        let stream = build_stream(&self.devices, &self.device_id, &plan, ring_rx, fs, bank)?;
+
+        self.plan = Some(plan);
+        self.status = Some(status);
+        self.cells = Some(cells);
+        self.tx = Some(tx);
+        self.feeder = Some(handle);
+        self.stream = Some(stream);
+        Ok(())
+    }
+
+    pub fn play(&mut self) -> Result<()> {
+        if self.status.is_none() {
+            let reel = self.reel.clone();
+            if reel.is_empty() {
+                return Err(EngineError::Empty);
+            }
+            self.load_reel(&reel)?;
+        }
+        if let Some(st) = self.status.as_ref() {
+            match st.transport() {
+                Transport::Stopped | Transport::Eof => {
+                    self.send(Cmd::Seek { track: 0, frame: 0 })?;
+                }
+                Transport::Paused => {
+                    self.send(Cmd::Resume).ok();
+                }
+                _ => {}
+            }
+            st.set_transport(Transport::Playing);
+        }
+        if let Some(s) = self.stream.as_ref() {
+            s.play()
+                .map_err(|e| EngineError::Device(format!("play: {e}")))?;
+        }
+        Ok(())
+    }
+
+    pub fn pause(&mut self) -> Result<()> {
+        if let Some(st) = self.status.as_ref() {
+            if st.transport() == Transport::Playing {
+                st.set_transport(Transport::Paused);
+                self.send(Cmd::Pause).ok();
+            }
+        }
+        if let Some(s) = self.stream.as_ref() {
+            let _ = s.pause();
+        }
+        Ok(())
+    }
+
+    pub fn stop(&mut self) -> Result<()> {
+        if let Some(st) = self.status.as_ref() {
+            st.set_transport(Transport::Stopped);
+            st.pos.store(0, Ordering::Relaxed);
+            st.reset_meters();
+        }
+        if let Some(s) = self.stream.as_ref() {
+            let _ = s.pause();
+        }
+        self.send(Cmd::Seek { track: 0, frame: 0 }).ok();
+        Ok(())
+    }
+
+    pub fn seek_track(&mut self, track: usize, frame: u64) -> Result<()> {
+        if self.status.is_none() {
+            let reel = self.reel.clone();
+            if reel.is_empty() {
+                return Err(EngineError::Empty);
+            }
+            self.load_reel(&reel)?;
+        }
+        let track = track.min(self.reel.len().saturating_sub(1));
+        self.send(Cmd::Seek { track, frame })?;
+        if let Some(s) = self.stream.as_ref() {
+            let _ = s.play();
+        }
+        Ok(())
+    }
+
+    /// Jump to an album-global output-frame position.
+    pub fn seek_album(&mut self, out_frames: u64) -> Result<()> {
+        let st = self.status.as_ref().ok_or(EngineError::NotPlaying)?;
+        let rate = st.device_rate.load(Ordering::Relaxed).max(1);
+        let starts = st.starts.lock().clone();
+        let mut ix = 0usize;
+        for (i, &s) in starts.iter().enumerate() {
+            if out_frames >= s {
+                ix = i;
+            }
+        }
+        let base = starts.get(ix).copied().unwrap_or(0);
+        let local = out_frames.saturating_sub(base);
+        let src_rate = self
+            .reel
+            .get(ix)
+            .map(|t| t.sample_rate.max(1))
+            .unwrap_or(rate);
+        let frame = pipeline::frames_at(local, rate, src_rate);
+        drop(starts);
+        self.seek_track(ix, frame)
+    }
+
+    /// Advance to the first frame of the next track, clamped at the end of the reel.
+    ///
+    /// Named `next_track` rather than `next` so it cannot be mistaken for `Iterator::next` at the
+    /// call site — the shell's `Req::Next` maps here, and the reader should not have to wonder.
+    pub fn next_track(&mut self) -> Result<()> {
+        let cur = self
+            .status
+            .as_ref()
+            .map(|s| s.track.load(Ordering::Relaxed) as usize)
+            .unwrap_or(0);
+        self.seek_track((cur + 1).min(self.reel.len().saturating_sub(1)), 0)
+    }
+
+    /// Tape-deck behaviour: restart the current track, and only step back if it was already
+    /// near its own start.
+    /// Restart the current track, or step back one, the way a transport button does.
+    pub fn prev_track(&mut self) -> Result<()> {
+        let (cur, near_start) = match self.status.as_ref() {
+            Some(st) => {
+                let cur = st.track.load(Ordering::Relaxed) as usize;
+                let pos = st.pos.load(Ordering::Relaxed);
+                let rate = st.device_rate.load(Ordering::Relaxed).max(1) as f64;
+                let base = st.starts.lock().get(cur).copied().unwrap_or(0);
+                (cur, (pos.saturating_sub(base)) as f64 / rate < 3.0)
+            }
+            None => (0, true),
+        };
+        let target = if near_start && cur > 0 { cur - 1 } else { cur };
+        self.seek_track(target, 0)
+    }
+
+    pub fn play_from(&mut self, track: usize, frame: u64) -> Result<()> {
+        self.seek_track(track, frame)?;
+        if let Some(st) = self.status.as_ref() {
+            st.set_transport(Transport::Playing);
+        }
+        if let Some(s) = self.stream.as_ref() {
+            let _ = s.play();
+        }
+        Ok(())
+    }
+
+    pub fn set_config(&mut self, cfg: EngineConfig) -> Result<()> {
+        let buffer_changed = cfg.buffer_ms != self.config.buffer_ms;
+        self.config = cfg;
+        self.send(Cmd::Config(cfg)).ok();
+        if buffer_changed {
+            let (track, frame) = self.current_position();
+            let reel = self.reel.clone();
+            if !reel.is_empty() {
+                self.load_reel(&reel)?;
+                self.seek_track(track, frame)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn current_position(&self) -> (usize, u64) {
+        let Some(st) = self.status.as_ref() else {
+            return (0, 0);
+        };
+        let track = st.track.load(Ordering::Relaxed) as usize;
+        let pos = st.pos.load(Ordering::Relaxed);
+        let base = st.starts.lock().get(track).copied().unwrap_or(0);
+        let dev = st.device_rate.load(Ordering::Relaxed).max(1);
+        let src = self
+            .reel
+            .get(track)
+            .map(|t| t.sample_rate.max(1))
+            .unwrap_or(dev);
+        (
+            track,
+            pipeline::frames_at(pos.saturating_sub(base), dev, src),
+        )
+    }
+
+    /// Everything the deck needs to draw one frame.
+    pub fn deck_state(&self) -> DeckState {
+        let duration_secs = self.reel.iter().map(|t| t.duration_secs).sum();
+        let Some(st) = self.status.as_ref() else {
+            return DeckState {
+                transport: Transport::Stopped,
+                duration_secs,
+                reel_rate: self.plan.as_ref().map(|p| p.rate).unwrap_or(44100),
+                ..Default::default()
+            };
+        };
+        let dev = st.device_rate.load(Ordering::Relaxed).max(1);
+        let pos = st.pos.load(Ordering::Relaxed);
+        let track = st.track.load(Ordering::Relaxed) as usize;
+        let base = st.starts.lock().get(track).copied().unwrap_or(0);
+        let src = self
+            .reel
+            .get(track)
+            .map(|t| t.sample_rate.max(1))
+            .unwrap_or(dev);
+        let track_frame = pipeline::frames_at(pos.saturating_sub(base), dev, src);
+        let album_total: u64 = self
+            .reel
+            .iter()
+            .map(|t| pipeline::frames_at(t.duration_frames, t.sample_rate.max(1), dev))
+            .sum();
+        let track_total_src = self.reel.get(track).map(|t| t.duration_frames).unwrap_or(0);
+
+        DeckState {
+            transport: st.transport(),
+            track_index: track,
+            album_position_frames: pos,
+            track_position_frames: track_frame,
+            reel_rate: dev,
+            channels: st.channels.load(Ordering::Relaxed) as u16,
+            album_frames_total: album_total,
+            track_frames_total: pipeline::frames_at(track_total_src, src, dev),
+            elapsed_secs: pos as f64 / dev as f64,
+            track_elapsed_secs: track_frame as f64 / src as f64,
+            duration_secs,
+            lookahead_frames: st.lookahead_frames(),
+            latency_frames: st.latency_frames.load(Ordering::Relaxed) as u64,
+            pipeline: *st.facts.lock(),
+            gain_reduction_db: f32::from_bits(st.limiter_red_db.load(Ordering::Relaxed)),
+            limiter_engaged: st.limiter_engaged.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn meters(&self) -> Meters {
+        match self.cells.as_ref() {
+            Some(c) => {
+                let mut m = c.snapshot();
+                if let Some(st) = self.status.as_ref() {
+                    m.gain_reduction_db = f32::from_bits(st.limiter_red_db.load(Ordering::Relaxed));
+                    m.caught_peaks = st.caught_peaks.load(Ordering::Relaxed);
+                }
+                m
+            }
+            None => Meters {
+                vu_l: -144.0,
+                vu_r: -144.0,
+                ppm_l: -144.0,
+                ppm_r: -144.0,
+                peak_l: -144.0,
+                peak_r: -144.0,
+                true_peak_l: -144.0,
+                true_peak_r: -144.0,
+                block_peak_l: -144.0,
+                block_peak_r: -144.0,
+                gain_reduction_db: 0.0,
+                over: false,
+                caught_peaks: 0,
+            },
+        }
+    }
+
+    pub fn set_device(&mut self, id: &str) -> Result<()> {
+        let was_live = self.stream.is_some();
+        let (track, frame) = self.current_position();
+        let reel = self.reel.clone();
+        self.device_id = id.to_string();
+        if was_live && !reel.is_empty() {
+            self.load_reel(&reel)?;
+            self.seek_track(track, frame)?;
+        }
+        Ok(())
+    }
+
+    pub fn is_bit_perfect(&self) -> bool {
+        self.status
+            .as_ref()
+            .map(|s| s.facts.lock().bit_perfect)
+            .unwrap_or(false)
+    }
+
+    pub fn facts(&self) -> PipelineFacts {
+        self.status
+            .as_ref()
+            .map(|s| *s.facts.lock())
+            .unwrap_or_default()
+    }
+
+    /// Stop the stream and quit the feeder thread.
+    pub fn shutdown(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(Cmd::Quit);
+        }
+        // The stream must be dropped before joining: its callback holds the ring consumers, and the
+        // feeder holds the producers.
+        self.stream = None;
+        if let Some(h) = self.feeder.take() {
+            let _ = h.join();
+        }
+        self.status = None;
+        self.cells = None;
+        self.plan = None;
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Build the cpal output stream. The callback owns the ring consumers and the meter bank, so the
+/// needles are driven by exactly what the DAC is handed.
+fn build_stream(
+    devices: &Devices,
+    device_id: &str,
+    plan: &Plan,
+    consumers: rtrb::Consumer<f32>,
+    status: Arc<FeedStatus>,
+    bank: MeterBank,
+) -> Result<cpal::Stream> {
+    let device = devices
+        .device_by_id(device_id)
+        .or_else(|| devices.default_device())
+        .ok_or(EngineError::NoDevice)?;
+    let ch = plan.config.channels.max(1) as usize;
+
+    // Each match arm moves `consumers` and `bank` into exactly one closure, which is what keeps
+    // the audio path free of locks and of `Option` checks inside the callback.
+    macro_rules! arm_call {
+        ($ty:ty) => {
+            arm::<$ty>(
+                &device,
+                plan.config.clone(),
+                consumers,
+                bank,
+                status.clone(),
+                ch,
+            )
+        };
+    }
+    use cpal::SampleFormat::*;
+    match plan.sample_format {
+        F32 => arm_call!(f32),
+        I16 => arm_call!(i16),
+        I32 => arm_call!(i32),
+        other => Err(EngineError::Stream(format!(
+            "sample format {other:?} is not supported by the deck"
+        ))),
+    }
+}
+
+fn arm<T>(
+    device: &cpal::Device,
+    cfg: cpal::StreamConfig,
+    mut cons: rtrb::Consumer<f32>,
+    mut bank: MeterBank,
+    st: Arc<FeedStatus>,
+    ch: usize,
+) -> Result<cpal::Stream>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let mut inter: Vec<f32> = Vec::new();
+    let mut scr: Vec<f32> = Vec::new();
+    let cb = move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
+        callback(data, ch, &mut cons, &mut inter, &mut scr, &mut bank, &st);
+    };
+    let err = move |e: cpal::Error| {
+        log::error!("output stream error: {e}");
+    };
+    let stream = device
+        .build_output_stream::<T, _, _>(cfg, cb, err, None)
+        .map_err(|e| EngineError::Stream(format!("build_output_stream: {e}")))?;
+    stream
+        .play()
+        .map_err(|e| EngineError::Device(format!("start: {e}")))?;
+    Ok(stream)
+}
+
+fn callback<T>(
+    data: &mut [T],
+    ch: usize,
+    cons: &mut rtrb::Consumer<f32>,
+    inter: &mut Vec<f32>,
+    scr: &mut Vec<f32>,
+    bank: &mut MeterBank,
+    st: &FeedStatus,
+) where
+    T: SizedSample + FromSample<f32>,
+{
+    let need = data.len() / ch.max(1);
+    // default output is silence, so any path that stops early leaves no stale sample behind
+    for v in data.iter_mut() {
+        *v = T::from_sample(0.0f32);
+    }
+    if need == 0 {
+        return;
+    }
+    let t = st.transport();
+    if t == Transport::Stopped || t == Transport::Paused {
+        return;
+    }
+
+    let mut consumed = st.seq_consumed.load(Ordering::Relaxed);
+    let barrier = st.barrier.load(Ordering::Relaxed);
+    let mut at = 0usize;
+
+    // --- seek drain: throw away what the old position queued, output silence -----------------
+    if consumed < barrier {
+        let want = ((barrier - consumed).min(need as u64) as usize) * ch;
+        if want > 0 {
+            scr.resize(want, 0.0);
+            let (got, _) = cons.pop_partial_slice(&mut scr[..want]);
+            let frames = got.len() / ch;
+            consumed += frames as u64;
+            at = frames;
+        }
+        st.seq_consumed.store(consumed, Ordering::Relaxed);
+    }
+
+    // --- normal fill -------------------------------------------------------------------------
+    let frames = need - at;
+    if frames == 0 {
+        return;
+    }
+    inter.clear();
+    inter.resize(frames * ch, 0.0);
+    let (got, _) = cons.pop_partial_slice(&mut inter[..frames * ch]);
+    let real = got.len() / ch; // underrun tail is already silent
+    for f in 0..frames {
+        for c in 0..ch {
+            data[(at + f) * ch + c] = T::from_sample(inter[f * ch + c]);
+        }
+    }
+
+    // --- bookkeeping + meters on exactly what left the deck ----------------------------------
+    st.seq_consumed
+        .store(consumed + frames as u64, Ordering::Relaxed);
+    // Only real audio moves the tape counter; an underrun stalls it, which is the honest reading.
+    st.pos.fetch_add(real as u64, Ordering::Relaxed);
+    let dt = frames as f32 / st.device_rate.load(Ordering::Relaxed).max(1) as f32;
+    bank.process(
+        inter,
+        frames,
+        dt,
+        f32::from_bits(st.limiter_red_db.load(Ordering::Relaxed)),
+        0,
+    );
+}

@@ -1,0 +1,453 @@
+//! Output device discovery and configuration planning.
+//!
+//! The planning rule is deliberately simple and it is the whole point of a bit-transparent
+//! player: **ask the device to run at the file's rate**, and only introduce a sample-rate
+//! converter when the device genuinely cannot. A USB DAC connected to a Mac or a Linux box
+//! will normally take 44.1/48/88.2/96/176.4/192/384 kHz, so a 96/24 FLAC leaves the machine at
+//! 96 kHz with no resampling anywhere in the path.
+//!
+//! When a device cannot do the file's rate, the *choice of fallback rate* is still a sound-quality
+//! decision, so it is made explicitly here rather than inherited from whatever the OS happened to
+//! set as default. See [`best_fallback_rate`].
+
+use std::fmt;
+
+use cpal::traits::{DeviceTrait, HostTrait};
+use cpal::{Host, SampleFormat, StreamConfig, SupportedStreamConfig, SupportedStreamConfigRange};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{EngineError, Result};
+use crate::model::{BitDepth, Hertz};
+
+/// A device as the UI sees it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub host: String,
+    pub manufacturer: String,
+    pub rates: Vec<Hertz>,
+    pub channels: Vec<u16>,
+    pub formats: Vec<String>,
+    pub is_default: bool,
+}
+
+/// What the engine decided to run the device at.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    pub device_id: String,
+    pub device_name: String,
+    pub config: StreamConfig,
+    pub sample_format: SampleFormat,
+    /// Device-side rate (== `config.sample_rate.0`).
+    pub rate: Hertz,
+    pub channels: u16,
+    /// Source rate we were asked to play; `Some(other)` means a resampler is required.
+    pub source_rate: Hertz,
+    pub needs_resample: bool,
+    pub bits: BitDepth,
+}
+
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} @ {} Hz/{} ch ({})",
+            self.device_name, self.rate, self.channels, self.sample_format
+        )
+    }
+}
+
+/// The standard audiophile rate set inside a device's continuous `[min, max]` range.
+///
+/// cpal reports a *range*, not a list, and a range like 44100..=192000 is not literally every
+/// integer between them: the driver accepts the usual rates. Enumerating the known set is what
+/// lets the UI offer 88.2/96/192 and lets `plan` pick a sane fallback.
+fn rates_in(min: Hertz, max: Hertz) -> Vec<Hertz> {
+    const KNOWN: [Hertz; 15] = [
+        8000, 11025, 16000, 22050, 32000, 44100, 48000, 88200, 96000, 176400, 192000, 352800,
+        384000, 705600, 768000,
+    ];
+    let mut v: Vec<Hertz> = KNOWN
+        .into_iter()
+        .filter(|r| *r >= min && *r <= max)
+        .collect();
+    if !v.contains(&max) {
+        v.push(max);
+    }
+    if !v.contains(&min) {
+        v.insert(0, min);
+    }
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
+/// The rate to run at when the device cannot do the source rate.
+///
+/// Order of preference, and why each step is where it is:
+///
+/// 1. the largest candidate that divides the source exactly. `192 kHz -> 96 kHz` and
+///    `176.4 kHz -> 88.2 kHz` are integer decimations: the polyphase filter runs at L:M = 1:2 with
+///    two phases, which is both cheaper and cleaner than anything fractional.
+/// 2. otherwise the largest candidate in the same clock family (44.1 kHz multiples or 48 kHz
+///    multiples). Crossing families is what produces ratios like 147:80; staying inside one keeps
+///    the ratio small even when it is not an integer.
+/// 3. otherwise the largest candidate at or below the source, because down-sampling only discards
+///    information while up-sampling invents some.
+/// 4. otherwise the smallest available rate (the source is above everything the device can do).
+///
+/// An earlier draft skipped all of this and used the host's default configuration, which on a
+/// machine idling at 44.1 kHz turned every 192 kHz FLAC into a 640:147 resample.
+fn best_fallback_rate(candidates: &[Hertz], source: Hertz) -> Option<Hertz> {
+    fn family(r: Hertz) -> Hertz {
+        if r.is_multiple_of(44100) {
+            44100
+        } else if r.is_multiple_of(48000) {
+            48000
+        } else {
+            0
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    let mut below: Vec<Hertz> = candidates
+        .iter()
+        .copied()
+        .filter(|r| *r > 0 && *r <= source)
+        .collect();
+    below.sort_unstable();
+    below.dedup();
+
+    // 1. exact integer decimation, largest first
+    if let Some(r) = below
+        .iter()
+        .copied()
+        .rev()
+        .find(|r| source.is_multiple_of(*r))
+    {
+        return Some(r);
+    }
+    // 2. same clock family, largest first
+    let sf = family(source);
+    if sf != 0 {
+        if let Some(r) = below.iter().copied().rev().find(|r| family(*r) == sf) {
+            return Some(r);
+        }
+    }
+    // 3. largest rate that still does not require upsampling
+    if let Some(r) = below.pop() {
+        return Some(r);
+    }
+    // 4. the source is below everything: take the least bad (lowest) rate
+    candidates.iter().copied().min()
+}
+
+fn fmt_name(sf: SampleFormat) -> String {
+    match sf {
+        SampleFormat::F32 => "F32".to_string(),
+        SampleFormat::I8 => "S8".to_string(),
+        SampleFormat::I16 => "S16".to_string(),
+        SampleFormat::I32 => "S32".to_string(),
+        SampleFormat::U8 => "U8".to_string(),
+        SampleFormat::I64 => "S64".to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Preferred sample-format order: float first (native on CoreAudio and on WASAPI shared mode),
+/// then the widest integer the device offers, so 24-bit material reaches a 32-bit container
+/// without being squashed into 16 bits.
+/// Order the sample formats by how much of the source they can carry without loss.
+///
+/// f32 is first because the engine's internal representation is f32 and every integer width up to
+/// 24 bits maps into it exactly, so an f32 endpoint costs nothing. 32-bit integer is last-resort:
+/// it is the one width that cannot survive the f32 round trip, and the engine then has to take a
+/// separate passthrough path instead of the normal one.
+fn prefer_format(sf: SampleFormat) -> u8 {
+    match sf {
+        SampleFormat::F32 => 0,
+        SampleFormat::I32 => 1,
+        SampleFormat::I16 => 2,
+        SampleFormat::I64 => 3,
+        _ => 9,
+    }
+}
+
+pub struct Devices {
+    host: Host,
+    pub list: Vec<DeviceInfo>,
+    /// Id of the host's default output device, when there is one. The deck shows this as the
+    /// pre-selected entry and uses it to decide whether an explicit choice is needed at all.
+    pub default_id: Option<String>,
+}
+
+impl Devices {
+    /// Enumerate every output device visible to the default host.
+    pub fn scan() -> Result<Devices> {
+        let host = cpal::default_host();
+        let host_name = host.id().to_string();
+        let devices = host
+            .output_devices()
+            .map_err(|e| EngineError::Device(format!("enumerate: {e}")))?;
+        let default = host.default_output_device();
+        let default_id = default
+            .as_ref()
+            .and_then(|d| d.id().ok())
+            .map(|i| i.to_string());
+
+        let mut list: Vec<DeviceInfo> = Vec::new();
+        for d in devices {
+            let id = d.id().map(|i| i.to_string()).unwrap_or_default();
+            let desc = d.description().ok();
+            let name = desc
+                .as_ref()
+                .map(|x| x.name().to_string())
+                .or_else(|| d.description().err().map(|_| "device".to_string()))
+                .unwrap_or_else(|| "device".to_string());
+            let manufacturer = desc
+                .as_ref()
+                .and_then(|x| x.manufacturer())
+                .unwrap_or("")
+                .to_string();
+            let mut rates = Vec::new();
+            let mut chans = Vec::new();
+            let mut fmts = Vec::new();
+            if let Ok(cfgs) = d.supported_output_configs() {
+                for c in cfgs {
+                    let min = c.min_sample_rate();
+                    let max = c.max_sample_rate();
+                    for r in rates_in(min, max) {
+                        rates.push(r);
+                    }
+                    chans.push(c.channels());
+                    let f = fmt_name(c.sample_format());
+                    if !fmts.contains(&f) {
+                        fmts.push(f);
+                    }
+                }
+            }
+            rates.sort_unstable();
+            rates.dedup();
+            chans.sort_unstable();
+            chans.dedup();
+            // Compare against *this* device's id before it moves into the struct. The first draft
+            // of this line looked back at `list.last()`, which both panicked on the very first
+            // device and marked the wrong entry as default for every device after it.
+            let is_default = default_id.as_deref() == Some(id.as_str());
+            list.push(DeviceInfo {
+                id,
+                name,
+                host: host_name.clone(),
+                manufacturer,
+                rates,
+                channels: chans,
+                formats: fmts,
+                is_default,
+            });
+        }
+        Ok(Devices {
+            host,
+            list,
+            default_id,
+        })
+    }
+
+    pub fn default_device(&self) -> Option<cpal::Device> {
+        self.host.default_output_device()
+    }
+
+    pub fn device_by_id(&self, id: &str) -> Option<cpal::Device> {
+        if id.is_empty() {
+            return self.default_device();
+        }
+        self.host
+            .output_devices()
+            .ok()
+            .map(|it| {
+                it.filter_map(|d| d.id().ok().map(|i| (i.to_string(), d)))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .find(|(did, _)| did == id)
+            .map(|(_, d)| d)
+    }
+
+    /// Pick the configuration that plays `source_rate`/`source_channels` with as little
+    /// interference as possible.
+    ///
+    /// Preference order:
+    /// 1. exactly the source rate, exactly the source channel count, float container
+    /// 2. exactly the source rate, 2 channels
+    /// 3. the device default rate (a resampler will be inserted)
+    pub fn plan(
+        &self,
+        device_id: &str,
+        source_rate: Hertz,
+        source_channels: u16,
+        bits: BitDepth,
+    ) -> Result<Plan> {
+        let device = self
+            .device_by_id(device_id)
+            .or_else(|| self.default_device())
+            .ok_or(EngineError::NoDevice)?;
+
+        let desc_name = device
+            .description()
+            .map(|d| d.name().to_string())
+            .unwrap_or_else(|_| "output".into());
+        let id = device.id().map(|i| i.to_string()).unwrap_or_default();
+
+        let cfgs: Vec<SupportedStreamConfigRange> = device
+            .supported_output_configs()
+            .map_err(|e| EngineError::Device(format!("configs: {e}")))?
+            .collect();
+
+        // Every supported range is turned into a concrete candidate configuration, then the
+        // candidates are compared. Scoring the *range* alone (as an earlier draft did) is wrong
+        // because a device usually publishes several ranges: on this machine the built-in output
+        // offers 44.1..=96 kHz, and picking whichever range came first produced 44.1 kHz for a
+        // 192 kHz file when 96 kHz — an exact 2:1 — was sitting in the same device's list.
+        let mut cands: Vec<(u64, SupportedStreamConfig, bool)> = Vec::new();
+        for c in cfgs.iter() {
+            let min = c.min_sample_rate();
+            let max = c.max_sample_rate();
+            let (rate, exact) = if source_rate >= min && source_rate <= max {
+                (source_rate, true)
+            } else {
+                match best_fallback_rate(&rates_in(min, max), source_rate) {
+                    Some(r) => (r, false),
+                    None => continue,
+                }
+            };
+            let c2 = match (*c).try_with_sample_rate(rate) {
+                Some(c2) => c2,
+                None => continue,
+            };
+            // Lower score wins: native rate first, then the source's channel count, then the
+            // highest rate (a smaller resampling ratio is always the better compromise), then the
+            // sample format that can carry the source exactly.
+            let ch_rank: u64 = if c2.channels() == source_channels {
+                0
+            } else {
+                1000
+            };
+            let rate_rank: u64 = if exact { 0 } else { 100 };
+            let high: u64 = (source_rate.max(c2.sample_rate()) - c2.sample_rate()) as u64;
+            let score =
+                rate_rank * 100_000 + ch_rank + high + prefer_format(c2.sample_format()) as u64;
+            cands.push((score, c2, exact));
+        }
+        cands.sort_by_key(|(s, _, _)| *s);
+        let chosen: SupportedStreamConfig = match cands.into_iter().next() {
+            Some((_, c, _)) => c,
+            None => device
+                .default_output_config()
+                .map_err(|e| EngineError::Device(format!("default config: {e}")))?,
+        };
+        let exact_rate = chosen.sample_rate() == source_rate;
+        let cfg = chosen.config();
+        let rate = cfg.sample_rate;
+        let plan = Plan {
+            device_id: id,
+            device_name: desc_name,
+            config: StreamConfig {
+                channels: if chosen.channels() >= 1 {
+                    cfg.channels
+                } else {
+                    2
+                },
+                sample_rate: rate,
+                buffer_size: cpal::BufferSize::Default,
+            },
+            sample_format: chosen.sample_format(),
+            rate,
+            channels: cfg.channels,
+            source_rate,
+            needs_resample: !exact_rate || rate != source_rate,
+            bits,
+        };
+        Ok(plan)
+    }
+}
+
+/// Sample width the plan can carry without rounding, given a source bit depth.
+pub fn carries_losslessly(plan: &Plan, bits: BitDepth) -> bool {
+    match plan.sample_format {
+        // f32 holds every 16/20/24 bit integer exactly
+        SampleFormat::F32 => bits.is_f32_exact(),
+        SampleFormat::I32 | SampleFormat::I64 => true,
+        SampleFormat::I16 => matches!(bits, BitDepth::S16),
+        _ => false,
+    }
+}
+
+impl Devices {
+    /// A device set with nothing in it, used when the host refuses to enumerate at all.
+    pub fn empty() -> Devices {
+        Devices {
+            host: cpal::default_host(),
+            list: Vec::new(),
+            #[allow(dead_code)]
+            default_id: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_enumeration_stays_inside_the_range() {
+        let v = rates_in(44100, 96000);
+        assert!(
+            v.contains(&44100) && v.contains(&48000) && v.contains(&88200) && v.contains(&96000)
+        );
+        assert!(!v.contains(&192000), "192k is outside 44.1-96k: {v:?}");
+        assert_eq!(rates_in(48000, 48000), vec![48000]);
+        assert!(rates_in(8000, 768000).contains(&768000));
+    }
+
+    #[test]
+    fn fallback_never_upsamples_when_it_can_downsample() {
+        // Built-in Output measured on this machine: 44.1/48/96 available, source 192 kHz.
+        assert_eq!(
+            best_fallback_rate(&[44100, 48000, 96000], 192000),
+            Some(96000)
+        );
+        // 88.2 material on a 44.1/48/96 device: 44.1 kHz is an exact 2:1, 48 kHz is not.
+        assert_eq!(
+            best_fallback_rate(&[44100, 48000, 96000], 88200),
+            Some(44100)
+        );
+        // a source below everything the device can do must take the lowest, not the default
+        assert_eq!(best_fallback_rate(&[48000, 96000], 44100), Some(48000));
+        assert_eq!(best_fallback_rate(&[], 44100), None);
+    }
+
+    #[test]
+    fn exact_ratio_beats_close_ratio() {
+        // 176.4 kHz: 96 kHz is the *nearest* rate at or below, but 88.2 kHz is an exact 2:1 and
+        // stays in the 44.1 clock family. Ratio quality has to outrank closeness.
+        assert_eq!(
+            best_fallback_rate(&[44100, 88200, 96000], 176400),
+            Some(88200)
+        );
+        assert_eq!(
+            best_fallback_rate(&[44100, 48000, 96000], 192000),
+            Some(96000)
+        );
+        // 96 kHz source on a 44.1-only device: no divisor, no shared family, so take the largest
+        // rate that does not require upsampling.
+        assert_eq!(best_fallback_rate(&[44100, 88200], 96000), Some(88200));
+    }
+
+    #[test]
+    fn cross_family_source_still_picks_a_real_rate() {
+        assert_eq!(best_fallback_rate(&[32000, 44100], 48000), Some(44100));
+        assert_eq!(best_fallback_rate(&[48000], 44100), Some(48000));
+    }
+}

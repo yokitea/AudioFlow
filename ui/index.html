@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AudioFlow</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<main class="rack" id="rack">
+
+  <!-- ---------------------------------------------------------------- -->
+  <!-- left: the deck itself                                              -->
+  <!-- ---------------------------------------------------------------- -->
+  <section class="deck">
+
+    <div class="deckface">
+      <div class="brand">
+        <span class="logo">AudioFlow</span>
+        <span class="sub">AF&#8209;1 &nbsp;reference transport</span>
+      </div>
+
+      <!-- tape path + reels -->
+      <div class="tapebay">
+        <svg class="reels" viewBox="0 0 520 190" aria-label="tape reels">
+          <g class="tapepath">
+            <path d="M96 95 C 96 150 424 150 424 95" />
+            <path d="M96 95 C 96 40 424 40 424 95" class="upper" />
+          </g>
+          <g id="reelL" class="reel">
+            <circle cx="96" cy="95" r="74" class="flange" />
+            <circle cx="96" cy="95" r="66" class="band" id="bandL" />
+            <circle cx="96" cy="95" r="26" class="hub" />
+            <g class="spokes" id="spokeL"></g>
+            <circle cx="96" cy="95" r="7" class="spindle" />
+          </g>
+          <g id="reelR" class="reel">
+            <circle cx="424" cy="95" r="74" class="flange" />
+            <circle cx="424" cy="95" r="66" class="band" id="bandR" />
+            <circle cx="424" cy="95" r="26" class="hub" />
+            <g class="spokes" id="spokeR"></g>
+            <circle cx="424" cy="95" r="7" class="spindle" />
+          </g>
+          <g class="guides">
+            <rect x="243" y="150" width="34" height="16" rx="3" class="headblock" />
+            <text x="260" y="184" text-anchor="middle" class="cap">RECORD / REPRO</text>
+          </g>
+        </svg>
+
+        <div class="bayplate">
+          <div class="row"><span class="k">SOURCE</span><span class="v" id="srcFormat">—</span></div>
+          <div class="row"><span class="k">RATE</span><span class="v" id="srcRate">—</span></div>
+          <div class="row"><span class="k">OUT</span><span class="v" id="devRate">—</span></div>
+          <div class="row"><span class="k">LATENCY</span><span class="v" id="latency">—</span></div>
+        </div>
+      </div>
+
+      <!-- meters -->
+      <div class="meterrow">
+        <div class="meterbox">
+          <canvas id="vuL" width="300" height="176"></canvas>
+          <div class="lampgroup">
+            <span class="lamp" id="lampOverL">SIG</span>
+            <span class="lamp red" id="lampClipL">CLIP</span>
+          </div>
+        </div>
+
+        <div class="centercolumn">
+          <div class="counter">
+            <span class="counterlabel">TAPE&nbsp;COUNTER</span>
+            <span class="counterdigits" id="counter">0000</span>
+          </div>
+          <div class="guardwrap">
+            <span class="k">GUARD</span>
+            <div class="guardbar" id="guardbar"><i id="guardfill"></i></div>
+            <span class="guardval" id="guardval">0.0</span>
+          </div>
+          <div class="lamps">
+            <span class="lamp green" id="lampPower">PWR</span>
+            <span class="lamp amber" id="lampBit">BIT&nbsp;PERFECT</span>
+            <span class="lamp red" id="lampGuard">LIMIT</span>
+          </div>
+        </div>
+
+        <div class="meterbox">
+          <canvas id="vuR" width="300" height="176"></canvas>
+          <div class="lampgroup">
+            <span class="lamp" id="lampOverR">SIG</span>
+            <span class="lamp red" id="lampClipR">CLIP</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+      <!-- what the samples actually went through on the way out -->
+      <div class="path" id="pathStrip" title="stages the current stream passes through">
+        <span class="phead">SIGNAL PATH</span>
+        <span class="stage" id="stDecode">DECODE</span>
+        <span class="arrow">▸</span>
+        <span class="stage" id="stSrc">SRC</span>
+        <span class="arrow">▸</span>
+        <span class="stage" id="stTrim">TRIM</span>
+        <span class="arrow">▸</span>
+        <span class="stage" id="stGuard">GUARD</span>
+        <span class="arrow">▸</span>
+        <span class="stage" id="stFold">FOLD</span>
+        <span class="arrow">▸</span>
+        <span class="stage" id="stOut">DAC</span>
+        <span class="pathtail" id="pathTail">idle</span>
+      </div>
+
+    <!-- transport -->
+    <div class="transport">
+      <div class="keys">
+        <button class="key" id="kPrev" title="previous track"><span>&#9198;&#9198;</span></button>
+        <button class="key" id="kRew" title="back to start"><span>&#9198;&#9198;</span></button>
+        <button class="key wide primary" id="kPlay" title="play"><span>PLAY</span></button>
+        <button class="key wide" id="kPause" title="pause"><span>PAUSE</span></button>
+        <button class="key wide" id="kStop" title="stop"><span>STOP</span></button>
+        <button class="key" id="kFwd" title="skip forward"><span>&#9197;&#9197;</span></button>
+        <button class="key" id="kNext" title="next track"><span>&#9197;&#9197;</span></button>
+      </div>
+      <div class="scrub">
+        <div class="scrubhead">
+          <span id="nowPlaying">no reel loaded</span>
+          <span class="timepair"><b id="tElapsed">0:00</b> / <span id="tTotal">0:00</span></span>
+        </div>
+        <div class="scrubtrack" id="scrubTrack">
+          <div class="scrubfill" id="scrubFill"></div>
+          <div class="scrubticks" id="scrubTicks"></div>
+          <div class="scrubhead-mark" id="scrubMark"></div>
+        </div>
+      </div>
+    </div>
+
+  </section>
+
+  <!-- ---------------------------------------------------------------- -->
+  <!-- right: library + controls                                          -->
+  <!-- ---------------------------------------------------------------- -->
+  <aside class="side">
+    <div class="sidehead">
+      <button class="btn" id="btnOpen">Open library…</button>
+      <span class="scaninfo" id="scanInfo">no folder</span>
+    </div>
+
+    <div class="split">
+      <div class="albums">
+        <div class="paneltitle">ALBUMS</div>
+        <ul id="albumList" class="list"></ul>
+      </div>
+      <div class="tracks">
+        <div class="paneltitle">
+          <span>REEL</span>
+          <span class="cont" id="contFlag" title="gapless continuity of this album">CONTINUOUS</span>
+        </div>
+        <ul id="trackList" class="list"></ul>
+      </div>
+    </div>
+
+    <div class="console">
+      <div class="consolehead">OUTPUT</div>
+      <select id="deviceSel" class="sel"></select>
+
+      <div class="consolehead">TRIM</div>
+      <div class="knobrow">
+        <input type="range" id="trim" min="-12" max="12" step="0.1" value="0" />
+        <span class="num" id="trimVal">0.0 dB</span>
+      </div>
+
+      <div class="consolehead">TRUE&#8209;PEAK GUARD</div>
+      <div class="toggle">
+        <label><input type="checkbox" id="limOn" checked /> armed</label>
+        <span class="hint">catches inter-sample overshoot only</span>
+      </div>
+      <div class="grid2">
+        <label class="fld"><span>ceiling</span><input type="number" id="limCeil" step="0.1" value="-1.0" /><em>dBTP</em></label>
+        <label class="fld"><span>look-ahead</span><input type="number" id="limLook" step="0.5" min="1" max="10" value="3" /><em>ms</em></label>
+        <label class="fld"><span>release</span><input type="number" id="limRel" step="10" min="20" max="800" value="120" /><em>ms</em></label>
+        <label class="fld"><span>VU align</span><input type="number" id="vuRef" step="1" min="-30" max="0" value="-18" /><em>dBFS</em></label>
+      </div>
+      <div class="grid2">
+        <label class="fld"><span>ring depth</span><input type="number" id="bufMs" step="10" min="40" max="1000" value="250" /><em>ms</em></label>
+        <div class="applywrap"><button class="btn apply" id="btnApply">Apply</button></div>
+      </div>
+      <p class="fine">
+        Trim and guard are the only stages that can touch sample values. With both at rest and the
+        DAC running at the file's rate, the BIT&nbsp;PERFECT lamp stays lit.
+      </p>
+    </div>
+  </aside>
+
+  <div class="toast" id="toast"></div>
+</main>
+<script src="vu.js"></script>
+<script src="deck.js"></script>
+</body>
+</html>

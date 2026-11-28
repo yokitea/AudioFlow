@@ -1,0 +1,269 @@
+//! Core value types shared across the AudioFlow engine.
+//!
+//! Design note (fidelity): the engine works in `f32` internally. That is *lossless* for
+//! integer PCM up to 24 bit, because every value in `[-2^23, 2^23 - 1]` is exactly
+//! representable in an IEEE-754 binary32 significand (24 bits). 32-bit integer sources
+//! are handled through the `raw` passthrough path so they never round-trip through `f32`.
+
+use serde::{Deserialize, Serialize};
+
+/// A sample rate in hertz.
+pub type Hertz = u32;
+/// A sample-accurate position, counted in frames (1 frame = 1 sample per channel).
+pub type FramePos = u64;
+/// Number of audio channels.
+pub type Channels = u16;
+
+/// Sample format as delivered by the decoder, used to decide whether a bit-exact
+/// passthrough to the device is possible.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum BitDepth {
+    /// 16 bit integer source (CD, most FLAC rips).
+    S16,
+    /// 20 bit integer source.
+    S20,
+    /// 24 bit integer source (hi-res FLAC / DXD).
+    S24,
+    /// 32 bit integer source.
+    S32,
+    /// 32 bit float source.
+    F32,
+    /// Could not be determined.
+    #[default]
+    Unknown,
+}
+
+impl BitDepth {
+    pub fn label(self) -> &'static str {
+        match self {
+            BitDepth::S16 => "16",
+            BitDepth::S20 => "20",
+            BitDepth::S24 => "24",
+            BitDepth::S32 => "32",
+            BitDepth::F32 => "32f",
+            BitDepth::Unknown => "??",
+        }
+    }
+
+    /// True when this format survives an f32 round-trip without any rounding at all.
+    pub fn is_f32_exact(self) -> bool {
+        matches!(
+            self,
+            BitDepth::S16 | BitDepth::S20 | BitDepth::S24 | BitDepth::F32
+        )
+    }
+}
+
+/// A lossless/lossy container the engine knows how to read.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Codec {
+    Flac,
+    Pcm, // WAV / AIFF / CAF
+    Alac,
+    #[default]
+    Other,
+    Mp3,
+    Aac,
+    Vorbis,
+    Opus,
+}
+
+impl Codec {
+    pub fn label(self) -> &'static str {
+        match self {
+            Codec::Flac => "FLAC",
+            Codec::Pcm => "PCM",
+            Codec::Alac => "ALAC",
+            Codec::Mp3 => "MP3",
+            Codec::Aac => "AAC",
+            Codec::Vorbis => "VORBIS",
+            Codec::Opus => "OPUS",
+            Codec::Other => "??",
+        }
+    }
+
+    /// Lossy codecs need encoder-delay trimming for true gapless behaviour.
+    pub fn is_lossy(self) -> bool {
+        matches!(self, Codec::Mp3 | Codec::Aac | Codec::Vorbis | Codec::Opus)
+    }
+}
+
+/// Metadata for one playable file.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TrackInfo {
+    pub path: String,
+    pub index: u32,
+    pub artist: String,
+    pub title: String,
+    pub album: String,
+    pub album_artist: String,
+    pub track_no: Option<u32>,
+    pub track_total: Option<u32>,
+    pub disc_no: Option<u32>,
+    pub year: Option<u32>,
+    pub genre: String,
+    pub codec: Codec,
+    pub bit_depth: BitDepth,
+    pub sample_rate: Hertz,
+    pub channels: Channels,
+    /// Playable duration after encoder delay/padding has been trimmed, in seconds.
+    pub duration_secs: f64,
+    /// Playable duration in frames. This is the number that drives gapless accounting.
+    pub duration_frames: FramePos,
+    /// Encoder delay frames reported by the container (informational).
+    pub encoder_delay: u32,
+    /// Encoder padding frames reported by the container (informational).
+    pub encoder_padding: u32,
+    /// True when the container guarantees an exact sample count (FLAC / WAV / AIFF / ALAC).
+    pub frame_count_exact: bool,
+}
+
+impl TrackInfo {
+    /// Short name for the tape-deck display.
+    pub fn display_title(&self) -> String {
+        if !self.title.is_empty() {
+            self.title.clone()
+        } else {
+            std::path::Path::new(&self.path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| self.path.clone())
+        }
+    }
+}
+
+/// What the transport is doing right now.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Transport {
+    #[default]
+    Stopped,
+    Playing,
+    Paused,
+    /// Fast wind toward another position (seek in progress).
+    Seeking,
+    Eof,
+}
+
+/// Everything the UI needs to draw one frame of the deck.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct DeckState {
+    pub transport: Transport,
+    pub track_index: usize,
+    /// Global, sample-accurate position within the whole reel (album), in frames.
+    pub album_position_frames: FramePos,
+    /// Position within the current track, in frames.
+    pub track_position_frames: FramePos,
+    pub reel_rate: Hertz,
+    pub channels: Channels,
+    pub album_frames_total: FramePos,
+    pub track_frames_total: FramePos,
+    pub elapsed_secs: f64,
+    pub track_elapsed_secs: f64,
+    pub duration_secs: f64,
+    /// Ring buffer fill in frames (a.k.a. how much audio is already queued).
+    pub lookahead_frames: u64,
+    /// Output latency in frames (delay line + ring + device buffer).
+    pub latency_frames: u64,
+    pub pipeline: PipelineFacts,
+    /// Gain reduction applied by the safety limiter, in dB (<= 0).
+    pub gain_reduction_db: f32,
+    /// True while the limiter is actively catching peaks.
+    pub limiter_engaged: bool,
+}
+
+/// Facts about which processing stages the signal actually passed through. This is what
+/// lights the "BIT-PERFECT" lamp on the deck.
+#[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PipelineFacts {
+    pub resampled: bool,
+    pub gain_applied: bool,
+    pub limiter_engaged: bool,
+    pub channel_adapted: bool,
+    /// Set when the device is running at the source rate with no DSP active.
+    pub bit_perfect: bool,
+    pub source_rate: Hertz,
+    pub device_rate: Hertz,
+    pub source_bits: BitDepth,
+}
+
+/// Live metering values, one set per channel plus aggregate flags.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct Meters {
+    /// Slow VU response (approx. 300 ms integration), dBFS relative to alignment level.
+    pub vu_l: f32,
+    pub vu_r: f32,
+    /// Fast programme-meter response, dBFS.
+    pub ppm_l: f32,
+    pub ppm_r: f32,
+    /// Decaying sample-peak hold, dBFS.
+    pub peak_l: f32,
+    pub peak_r: f32,
+    /// Inter-sample ("true") peak estimate, dBTP.
+    pub true_peak_l: f32,
+    pub true_peak_r: f32,
+    /// Instantaneous absolute peak of the most recent block, dBFS.
+    pub block_peak_l: f32,
+    pub block_peak_r: f32,
+    /// Gain reduction of the limiter in dB (<= 0).
+    pub gain_reduction_db: f32,
+    /// True if any sample in the recent window reached the ceiling.
+    pub over: bool,
+    /// Total clipped samples avoided since playback started.
+    pub caught_peaks: u64,
+}
+
+/// User-facing engine configuration.
+#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
+pub struct EngineConfig {
+    /// Master trim in dB. 0.0 keeps the stream untouched.
+    pub trim_db: f32,
+    /// Enable the true-peak safety limiter.
+    pub limiter_enabled: bool,
+    /// Limiter ceiling in dBTP (e.g. -1.0).
+    pub ceiling_dbtp: f32,
+    /// Limiter lookahead in milliseconds (2..10 is the useful range).
+    pub lookahead_ms: f32,
+    /// Limiter release time in milliseconds.
+    pub release_ms: f32,
+    /// Meter reference: 0 dB VU alignment level in dBFS (classical +4 or +8 dBu rigs).
+    pub vu_reference_db: f32,
+    /// Target ring-buffer depth in milliseconds before the producer is throttled.
+    pub buffer_ms: u32,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        EngineConfig {
+            trim_db: 0.0,
+            limiter_enabled: true,
+            ceiling_dbtp: -1.0,
+            lookahead_ms: 3.0,
+            release_ms: 120.0,
+            vu_reference_db: 0.0,
+            buffer_ms: 250,
+        }
+    }
+}
+
+impl EngineConfig {
+    /// True when nothing in the config can alter sample values.
+    pub fn is_passive(&self) -> bool {
+        self.trim_db.abs() < 1e-6 && !self.limiter_enabled
+    }
+}
+
+/// Linear gain from decibels.
+#[inline]
+pub fn db_to_lin(db: f32) -> f32 {
+    db.mul_add(std::f32::consts::LN_10 / 20.0, 0.0).exp()
+}
+
+/// Decibels from a linear amplitude (floored at -144 dBFS).
+#[inline]
+pub fn lin_to_db(lin: f32) -> f32 {
+    if lin <= 1.0 / (1u64 << 24) as f32 {
+        -144.0
+    } else {
+        20.0 * lin.log10()
+    }
+}

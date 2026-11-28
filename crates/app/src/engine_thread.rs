@@ -1,0 +1,273 @@
+//! The engine thread.
+//!
+//! `cpal::Stream` is `!Send` on macOS (it wraps an AudioUnit pointer CoreAudio expects to be
+//! created, stopped and released on one thread) and `!Sync` everywhere. That rules out handing a
+//! `Player` to Tauri's state manager: commands run on arbitrary threads from the async pool, so two
+//! commands could touch the stream from two different threads at once.
+//!
+//! So exactly one thread owns the player and everything else talks to it through a request/reply
+//! channel. The cost is one context switch per command — tens of microseconds against a ~30 Hz UI
+//! poll. What it buys:
+//!
+//!   * no `unsafe impl Send` wrapper and no lock-ordering questions;
+//!   * a transport command can never interleave with another one's device teardown;
+//!   * a multi-second library scan cannot stall playback, because scans run on their own thread and
+//!     deliver their result back through the same channel.
+
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::thread::JoinHandle;
+
+use tauri::Emitter;
+
+use audioflow_engine::device::DeviceInfo;
+use audioflow_engine::library::{scan, Reel};
+use audioflow_engine::model::{DeckState, EngineConfig, Meters, TrackInfo};
+use audioflow_engine::{Player, Result as EResult};
+
+pub enum Req {
+    /// Reels delivered by a finished scan.
+    SetReels(Vec<Reel>),
+    ListDevices,
+    SetDevice(String),
+    /// Load reel `index` and start playing it.
+    Load(usize),
+    Play,
+    Pause,
+    Stop,
+    Next,
+    Prev,
+    SeekTrack {
+        track: usize,
+        frame: u64,
+    },
+    SetConfig(EngineConfig),
+    Snapshot,
+    Shutdown,
+}
+
+pub enum Resp {
+    Ok,
+    Devices(Vec<DeviceInfo>),
+    State(Box<DeckState>, Box<Meters>),
+    Err(String),
+}
+
+struct Packet {
+    req: Req,
+    reply: Option<Sender<Resp>>,
+}
+
+/// Cheap-to-clone view of the engine channel, so Tauri commands can hand a copy to a blocking
+/// thread without locking the whole app state.
+#[derive(Clone)]
+pub struct EngineProxy {
+    tx: Sender<Packet>,
+}
+
+impl EngineProxy {
+    fn new(tx: Sender<Packet>) -> EngineProxy {
+        EngineProxy { tx }
+    }
+
+    pub fn call(&self, req: Req) -> Resp {
+        let (rtx, rrx) = channel::<Resp>();
+        if self
+            .tx
+            .send(Packet {
+                req,
+                reply: Some(rtx),
+            })
+            .is_err()
+        {
+            return Resp::Err("engine thread is not running".into());
+        }
+        match rrx.recv() {
+            Ok(r) => r,
+            Err(_) => Resp::Err("engine thread closed the reply channel".into()),
+        }
+    }
+
+    pub fn notify(&self, req: Req) {
+        let _ = self.tx.send(Packet { req, reply: None });
+    }
+}
+
+pub struct EngineHandle {
+    proxy: EngineProxy,
+    join: Option<JoinHandle<()>>,
+}
+
+impl EngineHandle {
+    pub fn spawn(app: tauri::AppHandle) -> EngineHandle {
+        let (tx, rx) = channel::<Packet>();
+        let join = std::thread::Builder::new()
+            .name("af-engine".into())
+            // decoding a 192 kHz / 8-channel FLAC block plus a 192-tap FIR wants more than the
+            // default 2 MB headroom when the stack also holds the scratch buffers.
+            .stack_size(4 * 1024 * 1024)
+            .spawn(move || engine_main(app, rx))
+            .expect("spawn engine thread");
+        EngineHandle {
+            proxy: EngineProxy::new(tx),
+            join: Some(join),
+        }
+    }
+
+    pub fn proxy(&self) -> EngineProxy {
+        self.proxy.clone()
+    }
+
+    /// Scan `root` on a worker thread. Never runs on the engine thread: a 20 000 file FLAC archive
+    /// takes long enough that transport controls would freeze behind it.
+    pub fn scan(&self, app: tauri::AppHandle, root: String, max_albums: usize) {
+        start_scan(app, self.proxy.tx.clone(), root, max_albums);
+    }
+
+    pub fn shutdown(&self) {
+        self.proxy.notify(Req::Shutdown);
+    }
+
+    pub fn join(&mut self) {
+        if let Some(j) = self.join.take() {
+            let _ = j.join();
+        }
+    }
+}
+
+impl Drop for EngineHandle {
+    /// Stop the stream before the process tears down. Letting a live AudioUnit go with the process
+    /// is what produces the truncated last block and, on some devices, a click on quit.
+    fn drop(&mut self) {
+        self.shutdown();
+        self.join();
+    }
+}
+
+fn engine_main(app: tauri::AppHandle, rx: Receiver<Packet>) {
+    let mut player = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(Player::new)) {
+        Ok(p) => p,
+        Err(_) => {
+            let _ = app.emit("audioflow://fatal", "could not open an audio output device");
+            return;
+        }
+    };
+    let mut reels: Vec<Reel> = Vec::new();
+
+    while let Ok(pkt) = rx.recv() {
+        // Shutdown is checked before dispatch so the answer can still be delivered to whoever asked
+        // (the window-close handler fires it without a reply slot, which is why replies are Option).
+        let last = matches!(pkt.req, Req::Shutdown);
+        let resp = handle(pkt.req, &mut player, &mut reels);
+        if let Some(r) = pkt.reply {
+            let _ = r.send(resp);
+        }
+        if last {
+            break;
+        }
+    }
+    player.shutdown();
+}
+
+fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
+    let fail = |e: audioflow_engine::EngineError| Resp::Err(e.to_string());
+    match req {
+        Req::SetReels(r) => {
+            *reels = r;
+            Resp::Ok
+        }
+        Req::ListDevices => Resp::Devices(p.devices().to_vec()),
+        Req::SetDevice(id) => match p.set_device(&id) {
+            Ok(()) => Resp::Ok,
+            Err(e) => fail(e),
+        },
+        Req::Load(i) => {
+            let tracks: Vec<TrackInfo> = match reels.get(i) {
+                Some(r) => r.tracks.clone(),
+                None => return Resp::Err("album is not in the scanned library".into()),
+            };
+            if tracks.is_empty() {
+                return Resp::Err("album has no playable tracks".into());
+            }
+            if let Err(e) = p.load_reel(&tracks) {
+                return fail(e);
+            }
+            match p.play() {
+                Ok(()) => Resp::Ok,
+                Err(e) => fail(e),
+            }
+        }
+        Req::Play => match p.play() {
+            Ok(()) => Resp::Ok,
+            Err(e) => fail(e),
+        },
+        Req::Pause => match p.pause() {
+            Ok(()) => Resp::Ok,
+            Err(e) => fail(e),
+        },
+        Req::Stop => match p.stop() {
+            Ok(()) => Resp::Ok,
+            Err(e) => fail(e),
+        },
+        Req::Next => match p.next_track() {
+            Ok(()) => Resp::Ok,
+            Err(e) => fail(e),
+        },
+        Req::Prev => match p.prev_track() {
+            Ok(()) => Resp::Ok,
+            Err(e) => fail(e),
+        },
+        Req::SeekTrack { track, frame } => match p.seek_track(track, frame) {
+            Ok(()) => Resp::Ok,
+            Err(e) => fail(e),
+        },
+        Req::SetConfig(cfg) => match p.set_config(cfg) {
+            Ok(()) => Resp::Ok,
+            Err(e) => fail(e),
+        },
+        Req::Snapshot => Resp::State(Box::new(p.deck_state()), Box::new(p.meters())),
+        Req::Shutdown => {
+            p.stop().ok();
+            p.shutdown();
+            Resp::Ok
+        }
+    }
+}
+
+/// Scan a folder on a worker thread. Progress and results are events; the reels are also handed to
+/// the engine thread so `Load` can index them without a second scan.
+fn start_scan(app: tauri::AppHandle, tx: Sender<Packet>, root: String, max_albums: usize) {
+    std::thread::spawn(move || {
+        let _ = app.emit(
+            "audioflow://scan",
+            serde_json::json!({"state": "start", "root": root}),
+        );
+        let t0 = std::time::Instant::now();
+        let out: EResult<Vec<Reel>> = scan(std::path::Path::new(&root), max_albums);
+        match out {
+            Ok(reels) => {
+                let n = reels.len();
+                let tracks: usize = reels.iter().map(|r| r.tracks.len()).sum();
+                let _ = tx.send(Packet {
+                    req: Req::SetReels(reels.clone()),
+                    reply: None,
+                });
+                let _ = app.emit(
+                    "audioflow://reels",
+                    serde_json::json!({
+                        "albums": n,
+                        "tracks": tracks,
+                        "seconds": t0.elapsed().as_secs_f64(),
+                        "reels": reels,
+                    }),
+                );
+                log::debug!("scan delivered {n} albums / {tracks} tracks");
+            }
+            Err(e) => {
+                let _ = app.emit(
+                    "audioflow://scan",
+                    serde_json::json!({"state": "error", "error": e.to_string()}),
+                );
+            }
+        }
+    });
+}

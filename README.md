@@ -1,0 +1,153 @@
+# AudioFlow
+
+A bit-transparent, gapless FLAC player with a retro tape-deck front end and a true-peak guard that
+stops clipped output before it reaches the DAC. Linux, Windows, macOS.
+
+```
+   decode ──▶ [SRC] ──▶ [TRIM] ──▶ true-peak guard ──▶ ring ──▶ device
+   FLAC/WAV   only if     only if     catches only      f32
+   delay+pad   the DAC     the user    material above
+   trimmed     can't       moved the   the ceiling
+               do the      TRIM knob
+               file's rate
+```
+
+Every bracketed stage is *off by default*, and when a stage is off the samples that pass through it
+are bit-identical to the ones that went in. The deck shows which stages actually acted, so the
+"bit perfect" lamp is a reading, not a promise.
+
+## Why it is built this way
+
+**Bit transparency.** The internal representation is `f32`, which is not a compromise: every 16, 20
+and 24-bit integer PCM value is exactly representable in an IEEE-754 binary32 significand, so
+nothing is rounded on decode. There is no EQ, no loudness normalisation, no dither, no hidden sum
+stage. The device is asked to run at the file's rate, so a 96 kHz FLAC leaves the machine at 96 kHz.
+
+**Gapless.** Symphonia trims encoder delay and padding natively, and the feeder never stops between
+tracks: the ring buffer, the limiter's delay line and (when needed) the resampler's filter history
+all stay running across a boundary. A Pink Floyd side is one continuous stream of samples, not ten
+files with ten silences glued between them.
+
+**True-peak guard.** Inter-sample overshoot is real: a waveform that reads exactly 1.0 at every
+sample can peak 1.6 dB higher between samples, and the DAC reproduces that, so a player that only
+watches sample peaks can still produce the crackle people call "suara pecah". The guard estimates
+the intersample peak with a 12-tap polyphase FIR (4 phases, ~-80 dB stopband), looks 3 ms ahead, and
+pulls gain down only for the material that would exceed the ceiling — with the release tail long
+enough (120 ms) that it never pumps. When it is not engaged it is a wire.
+
+**The deck.** Two ballistic VU meters, spinning reels, a tape counter, chunky keys. The VU movement
+is modelled honestly: a real moving-coil meter integrates ~300 ms and deflects in proportion to
+*amplitude*, not decibels, which is why the dial has -20 and -10 far apart and -3, -2, -1, 0 crowded
+near the top. 0 VU is the alignment level (`vu_reference_db`, default -18 dBFS), so a tape op reads
++3 VU and sees +3 VU.
+
+## Run it
+
+```bash
+./scripts/dev.sh                      # engine tests, then the deck
+AUDIOFLOW_LIBRARY=/path/to/music ./scripts/dev.sh
+./scripts/verify.sh                   # every claim in this file, checked
+./scripts/build.sh                    # release build (+ bundle if tauri-cli is installed)
+```
+
+Requirements: Rust (stable, 1.85+), and on Linux `libgtk-3-dev libwebkit2gtk-4.1-dev
+libsoup-3.0-dev libasound2-dev libxdo-dev cmake nasm`. No Node, no `node_modules`: the UI is plain
+HTML/CSS/JS loaded by Tauri's bundled asset protocol, which is also what lets this build on an
+ExFAT volume where symlinks and npm permissions misbehave.
+
+The engine's own tests need no audio device — `--no-default-features` drops cpal entirely.
+
+## Layout
+
+```
+crates/engine/   the DSP: decoder, resampler, limiter, meters, gapless feeder, device planner
+crates/app/      Tauri 2 shell: commands, the engine thread, the IPC contract
+ui/              the deck: index.html, style.css, vu.js (dial), deck.js (controller)
+scripts/         dev / build / verify
+```
+
+The engine is a library with no idea that a UI exists. `crates/app` owns one thread that owns the
+`Player`, because `cpal::Stream` is `!Send` on macOS — commands go over a request/reply channel
+instead of sharing the stream. See `crates/app/src/engine_thread.rs`.
+
+## What is verified, and how
+
+`cargo test -p audioflow-engine` (31 tests) plus three ignored tests that run against a real folder.
+
+| claim | check |
+|---|---|
+| intersample peak is found, not guessed | `true_peak_finds_the_intersample_overhoot` |
+| nothing exits above the ceiling | `hot_signal_never_exits_the_ceiling`, `guard_off_output_is_bit_identical…` |
+| a quiet file is untouched, bit for bit | `quiet_material_is_bit_identical_after_the_delay_line` |
+| one transient doesn't duck the whole track | `single_transient_is_caught_without_ruining_the_tail` |
+| a transparent path is bit-identical end to end | `guard_off_output_is_bit_identical_to_the_decode` (16-bit) and `twenty_four_bit_material_survives_untouched` (24-bit/96k) |
+| an album joins with no lost or duplicated frame | `album_seam_has_no_click`, `album_feeds_the_ring_with_exact_gapless_accounting` |
+| the ring cannot write a torn frame | `ring_never_writes_a_torn_frame`, `ring_wraps_without_swapping_channels` |
+| the resampler is transparent, not merely loud | `tone_survives_44_to_48_at_the_predicted_delay`, `downsampling_rejects_alias_products`, `upsampling_makes_no_images`, `frame_count_is_exact_ratio_with_no_dropped_head` |
+| VU ballistics read the right value | `vu_reads_a_full_scale_sine_at_its_rms_value`, `needles_fall_when_the_signal_stops` |
+| **real FLAC decodes bit-exactly** | `decoded_pcm_matches_the_steaminfo_md5` — recomputes each file's STREAMINFO MD5 from the decoded samples |
+
+Measured, on this machine, against a 192 kHz / 24-bit rip of *The Dark Side Of The Moon*:
+
+```
+01.Speak to Me.flac        — 13 672 444 frames — MD5 MATCH
+02.Breathe in the Air.flac — 31 570 427 frames — MD5 MATCH
+03.On the Run.flac         — 41 280 000 frames — MD5 MATCH
+gapless OK: 86 522 871 frames across 3 tracks, bit-identical
+```
+
+Resampler response (192-tap per phase, Kaiser β=10, passband edge 0.95·Nyquist):
+
+```
+96k → 48k : 0.0 dB to 20 kHz, -0.5 dB at 22 kHz, -47 dB at 24 kHz, -111 dB above
+44.1k → 48k: 0.0 dB to 20 kHz, images at 22.05 kHz and above suppressed by 108 dB
+```
+
+Run the real-library checks yourself:
+
+```bash
+AUDIOFLOW_TEST_DIR="/path/to/an/album" \
+  cargo test -p audioflow-engine --test flac_library --release -- --ignored --nocapture --test-threads=1
+```
+
+## Design notes worth knowing
+
+**The guard's latency is accounted, not hidden.** Look-ahead (3 ms) plus the release-settle span is
+delay in samples, and delay that isn't tracked is a transport position that lies. The ring carries
+frame counts, and the position the UI reads is derived from what the callback actually consumed.
+
+**The limiter's gain slew needs margin.** Applying gain changes creates new intersample overshoot,
+so while engaged the guard aims a little *below* the ceiling (`SLEW_MARGIN_DB = 0.4`) instead of at
+it. Without that margin the "never exceeds" test fails on its own transients.
+
+**The resampler is prefilled with one filter span of silence.** Otherwise it cannot produce output
+until it has seen 192 samples, which silently drops the first ~4 ms of every stream and breaks the
+`output == input × L/M` identity gapless accounting depends on.
+
+**Fallback rates are chosen, not inherited.** If the device can't do the file's rate, the engine
+prefers an exact integer ratio (192 → 96 is 2:1) over the nearest rate (192 → 44.1 is 640:147). An
+earlier version used the OS default, which turned every hi-res file into the ugly ratio.
+
+**The BIT-PERFECT lamp is derived from facts, not from settings.** It goes out when a resampler is
+inserted, when TRIM is moved, when the guard actually engages, when channels are folded, or when the
+container width can't survive the f32 round trip. 32-bit integer material takes a separate
+passthrough path for exactly that reason.
+
+**Meters are published through atomics.** The audio callback writes; the UI polls. Nothing in the
+metering path allocates, locks, or can block a 256-sample deadline.
+
+## Known limits
+
+- `ui/` is a single window with no persistence yet: settings reset on quit.
+- Playlists, shuffle, and crossfade are not implemented. Gapless *within* an album is; a crossfade
+  between albums would be a different feature and is deliberately absent (it would alter samples).
+- Only the default output device can be opened on Linux under PipeWire when a session is already
+  holding it; pick the device in the console.
+- DSD/DSF is not decoded. SACP/ISO images are out of scope.
+- The bundle step needs `cargo install tauri-cli`; without it `scripts/build.sh` still produces a
+  runnable binary.
+- Cross-compiling is not set up: build on each OS (CI does exactly that, three platforms per push).
+
+## License
+
+MIT.

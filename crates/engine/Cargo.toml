@@ -1,0 +1,28 @@
+[package]
+name = "audioflow-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bit-transparent, gapless audio playback engine (decode -> trim -> resample -> true-peak limiter -> metering -> ring buffer)"
+
+[lib]
+name = "audioflow_engine"
+path = "src/lib.rs"
+
+[dependencies]
+symphonia = { workspace = true }
+cpal = { workspace = true, optional = true }
+rtrb = { workspace = true }
+rubato = { workspace = true }
+lofty = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+parking_lot = { workspace = true }
+log = { workspace = true }
+
+[features]
+default = ["output"]
+output = ["dep:cpal"]
+
+[dev-dependencies]
+md5 = "0.7"

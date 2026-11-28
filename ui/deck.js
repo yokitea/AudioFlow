@@ -1,0 +1,652 @@
+/* Deck controller.
+ *
+ * One rAF loop drives every moving part (needles, reels, counter, lamps) from the last snapshot.
+ * Polling `snapshot` at ~30 Hz and animating at display rate is deliberate: it keeps the IPC
+ * frequency independent from the frame rate, so the meter needles stay smooth without shipping
+ * 60 JSON round trips a second, and the engine never has to know when the UI painted.
+ *
+ * `?demo=1` (or opening ui/index.html in a plain browser, where window.__TAURI__ is absent) runs the
+ * deck against a synthesised programme instead of the engine. Same code path after the source, so
+ * the instrument can be inspected without a device or a library.
+ */
+(function () {
+  'use strict';
+
+  var T = window.__TAURI__ || null;
+  var HAS_BRIDGE = !!(T && T.core && typeof T.core.invoke === 'function');
+  var DEMO = !HAS_BRIDGE || /(^|[?&])demo=1/.test(location.search);
+
+  var $ = function (id) { return document.getElementById(id); };
+  var els = {
+    vuL: $('vuL'), vuR: $('vuR'),
+    bandL: $('bandL'), bandR: $('bandR'),
+    spokeL: $('spokeL'), spokeR: $('spokeR'),
+    reelL: $('reelL'), reelR: $('reelR'),
+    srcFormat: $('srcFormat'), srcRate: $('srcRate'), devRate: $('devRate'), latency: $('latency'),
+    counter: $('counter'), guardfill: $('guardfill'), guardval: $('guardval'),
+    lampPower: $('lampPower'), lampBit: $('lampBit'), lampGuard: $('lampGuard'),
+    lampOverL: $('lampOverL'), lampOverR: $('lampOverR'),
+    lampClipL: $('lampClipL'), lampClipR: $('lampClipR'),
+    nowPlaying: $('nowPlaying'), tElapsed: $('tElapsed'), tTotal: $('tTotal'),
+    scrubTrack: $('scrubTrack'), scrubFill: $('scrubFill'), scrubMark: $('scrubMark'), scrubTicks: $('scrubTicks'),
+    stDecode: $('stDecode'), stSrc: $('stSrc'), stTrim: $('stTrim'), stGuard: $('stGuard'),
+    stFold: $('stFold'), stOut: $('stOut'), pathTail: $('pathTail'),
+    kPlay: $('kPlay'), kPause: $('kPause'), kStop: $('kStop'), kNext: $('kNext'), kPrev: $('kPrev'),
+    kRew: $('kRew'), kFwd: $('kFwd'),
+    albumList: $('albumList'), trackList: $('trackList'), contFlag: $('contFlag'),
+    scanInfo: $('scanInfo'), btnOpen: $('btnOpen'), btnApply: $('btnApply'),
+    deviceSel: $('deviceSel'),
+    trim: $('trim'), trimVal: $('trimVal'),
+    limOn: $('limOn'), limCeil: $('limCeil'), limLook: $('limLook'), limRel: $('limRel'),
+    vuRef: $('vuRef'), bufMs: $('bufMs'),
+    toast: $('toast')
+  };
+
+  var BITS = { S16: '16', S20: '20', S24: '24', S32: '32', F32: '32f', Unknown: '??' };
+
+  var vuL = new window.VuMeter(els.vuL, 'L');
+  var vuR = new window.VuMeter(els.vuR, 'R');
+
+  var state = {
+    reels: [],
+    album: -1,          // selected album index
+    snapshot: null,     // last {deck, meters}
+    devices: [],
+    transport: 'Stopped',
+    angleL: 0,
+    angleR: 0,
+    elapsed: 0,
+    total: 0,
+    guard: 0,
+    vuAlign: -18,
+    busy: false
+  };
+
+  // ------------------------------------------------------------------ helpers
+
+  var toastTimer = 0;
+  var infoTimer = 0;
+  var infoHome = 'no folder';
+  function toast(msg, isErr) {
+    // Informational lines go to the status field, where nothing is covered. Only errors float, and
+    // only briefly: a deck panel is a place where overlapping text is worse than a small delay.
+    if (!isErr) {
+      els.scanInfo.textContent = msg;
+      clearTimeout(infoTimer);
+      infoTimer = setTimeout(function () { els.scanInfo.textContent = infoHome; }, 2600);
+      return;
+    }
+    els.toast.textContent = msg;
+    els.toast.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { els.toast.classList.remove('show'); }, 4200);
+  }
+
+  function fmtTime(s) {
+    if (!isFinite(s) || s < 0) s = 0;
+    var m = Math.floor(s / 60), r = Math.floor(s % 60);
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
+
+  function call(cmd, args) {
+    if (!HAS_BRIDGE) return Promise.reject(new Error('no bridge'));
+    return T.core.invoke(cmd, args || {});
+  }
+
+  // ------------------------------------------------------------------ reels
+
+  function buildSpokes(g, cx, cy) {
+    while (g.firstChild) g.removeChild(g.firstChild);
+    for (var i = 0; i < 3; i++) {
+      var a = (i * 120 - 90) * Math.PI / 180;
+      var ln = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+      ln.setAttribute('x1', cx + Math.cos(a) * 26);
+      ln.setAttribute('y1', cy + Math.sin(a) * 26);
+      ln.setAttribute('x2', cx + Math.cos(a) * 60);
+      ln.setAttribute('y2', cy + Math.sin(a) * 60);
+      g.appendChild(ln);
+      var c = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+      c.setAttribute('cx', cx + Math.cos(a) * 46);
+      c.setAttribute('cy', cy + Math.sin(a) * 46);
+      c.setAttribute('r', 8);
+      g.appendChild(c);
+    }
+  }
+  buildSpokes(els.spokeL, 96, 95);
+  buildSpokes(els.spokeR, 424, 95);
+
+  // Tape thickness: the wound band shrinks on the left and grows on the right as the reel plays.
+  function setReels(progress) {
+    var p = Math.max(0, Math.min(1, progress || 0));
+    var lo = 30, hi = 64;
+    els.bandL.setAttribute('r', (hi - (hi - lo) * p).toFixed(2));
+    els.bandL.setAttribute('stroke-width', (13 + 22 * p).toFixed(2));
+    els.bandR.setAttribute('r', (lo + (hi - lo) * p).toFixed(2));
+    els.bandR.setAttribute('stroke-width', (13 + 22 * (1 - p)).toFixed(2));
+  }
+
+  // ------------------------------------------------------------------ render one frame
+
+  function paint(dt) {
+    var snap = state.snapshot;
+    var playing = state.transport === 'Playing';
+
+    // reel rotation: angular speed rises as the flange empties, which is what a real deck does
+    var lineSpeed = playing ? 34 : (state.transport === 'Seeking' ? 150 : 0);
+    var p = state.total > 0 ? state.elapsed / state.total : 0;
+    var rL = 64 - 34 * p, rR = 30 + 34 * p;
+    state.angleL += (lineSpeed / Math.max(12, rL)) * dt * 6;
+    state.angleR += (lineSpeed / Math.max(12, rR)) * dt * 6;
+    els.reelL.setAttribute('transform', 'rotate(' + (-state.angleL % 360).toFixed(2) + ' 96 95)');
+    els.reelR.setAttribute('transform', 'rotate(' + (-state.angleR % 360).toFixed(2) + ' 424 95)');
+    setReels(p);
+
+    // meters
+    vuL.tick(dt);
+    vuR.tick(dt);
+    vuL.draw();
+    vuR.draw();
+
+    // guard (gain reduction) bar, right-anchored so it reads as "how much was taken"
+    var g = Math.max(-24, Math.min(0, state.guard || 0));
+    els.guardfill.style.width = ((-g / 24) * 100).toFixed(1) + '%';
+    els.guardval.textContent = g <= -0.05 ? g.toFixed(1) : '0.0';
+
+    // counter: album elapsed as MMSS on a 4 digit wheel
+    var mm = Math.floor(state.elapsed / 60), ss = Math.floor(state.elapsed % 60);
+    els.counter.textContent = (mm < 10 ? '0' : '') + mm + (ss < 10 ? '0' : '') + ss;
+
+    // transport-dependent chrome
+    els.scrubFill.style.width = (state.total > 0 ? (state.elapsed / state.total) * 100 : 0).toFixed(3) + '%';
+    els.scrubMark.style.left = (state.total > 0 ? (state.elapsed / state.total) * 100 : 0).toFixed(3) + '%';
+    els.tElapsed.textContent = fmtTime(state.elapsed);
+    els.tTotal.textContent = fmtTime(state.total);
+
+    els.kPlay.classList.toggle('down', playing);
+    els.kPause.classList.toggle('down', state.transport === 'Paused');
+
+    if (snap) {
+      var m = snap.meters, d = snap.deck, f = d.pipeline;
+      paintPath(d, m, f);
+      els.lampPower.classList.toggle('on', state.transport !== 'Stopped');
+      els.lampBit.classList.toggle('on', !!f.bit_perfect);
+      els.lampGuard.classList.toggle('on', !!d.limiter_engaged || !!m.over);
+      els.lampOverL.classList.toggle('on', m.vu_l > -55);
+      els.lampOverR.classList.toggle('on', m.vu_r > -55);
+      var ceil = parseFloat(els.limCeil.value || '-1');
+      els.lampClipL.classList.toggle('on', m.true_peak_l > ceil - 0.5);
+      els.lampClipR.classList.toggle('on', m.true_peak_r > ceil - 0.5);
+
+      els.srcFormat.textContent = (f.source_bits && BITS[f.source_bits] ? BITS[f.source_bits] : '??') + ' bit ' + (f.resampled ? 'SRC' : 'native');
+      els.srcRate.textContent = f.source_rate ? f.source_rate + ' Hz' : '—';
+      els.devRate.textContent = d.reel_rate ? d.reel_rate + ' Hz · ' + d.channels + 'ch' : '—';
+      els.latency.textContent = d.latency_frames ? Math.round((d.latency_frames / Math.max(1, d.reel_rate)) * 1000) + ' ms' : '—';
+    }
+  }
+
+  // The path strip is the honest version of a "bit perfect" badge: each block lights only if a
+  // sample actually passed through it this second, so an all-dark row between DECODE and DAC is
+  // the claim being demonstrated rather than asserted.
+  function paintPath(d, m, f) {
+    var active = state.transport !== 'Stopped';
+    els.stDecode.classList.toggle('act', active);
+    els.stDecode.classList.toggle('cold', active);
+    els.stSrc.classList.toggle('act', active && !!f.resampled);
+    els.stTrim.classList.toggle('act', active && !!f.gain_applied);
+    els.stGuard.classList.toggle('act', active && !!f.limiter_engaged);
+    els.stGuard.classList.toggle('red', active && !!f.limiter_engaged);
+    els.stFold.classList.toggle('act', active && !!f.channel_adapted);
+    els.stOut.classList.toggle('act', active);
+    els.stOut.classList.toggle('cold', active);
+    if (!active) { els.pathTail.textContent = 'idle'; return; }
+    if (f.bit_perfect) {
+      els.pathTail.textContent = 'bit-exact \u00b7 ' + f.source_rate + ' Hz \u2192 ' + f.device_rate + ' Hz';
+    } else if (f.resampled) {
+      els.pathTail.textContent = 'polyphase SRC \u00b7 ' + f.source_rate + ' \u2192 ' + f.device_rate + ' Hz';
+    } else if (f.gain_applied) {
+      els.pathTail.textContent = 'trim applied';
+    } else if (f.channel_adapted) {
+      els.pathTail.textContent = 'channel fold';
+    } else {
+      els.pathTail.textContent = m.over ? 'guard at ceiling' : 'guard armed, silent';
+    }
+  }
+
+  var lastT = performance.now();
+  function frame(now) {
+    var dt = Math.min(0.1, (now - lastT) / 1000);
+    lastT = now;
+    if (DEMO) demoStep(dt);
+    paint(dt);
+    requestAnimationFrame(frame);
+  }
+
+  // ------------------------------------------------------------------ snapshot plumbing
+
+  function applySnapshot(s) {
+    if (!s || !s.deck) return;
+    state.snapshot = s;
+    var d = s.deck, m = s.meters;
+    state.transport = d.transport;
+    state.elapsed = d.track_elapsed_secs || 0;
+    state.total = d.duration_secs || 0;
+    state.guard = m.gain_reduction_db || 0;
+    vuL.set(m.vu_l, m.over, m.true_peak_l);
+    vuR.set(m.vu_r, m.over, m.true_peak_r);
+    var label = 'no reel loaded';
+    if (d.track_frames_total > 0 || state.reels.length) {
+      var t = currentTrack();
+      if (t) {
+        label = (t.track_no ? t.track_no + '. ' : '') + (t.title || 'untitled') +
+          '  —  ' + (t.artist || '');
+      }
+    }
+    els.nowPlaying.textContent = label;
+    markPlaying(d.track_index);
+  }
+
+  function currentTrack() {
+    var a = state.reels[state.album];
+    if (!a) return null;
+    var idx = state.snapshot && state.snapshot.deck ? state.snapshot.deck.track_index : 0;
+    return a.tracks[idx] || a.tracks[0] || null;
+  }
+
+  function startPolling() {
+    if (!HAS_BRIDGE || DEMO) return;
+    var tick = function () {
+      call('snapshot').then(applySnapshot).catch(function () { /* engine busy; next tick */ });
+      setTimeout(tick, 33);
+    };
+    tick();
+  }
+
+  // ------------------------------------------------------------------ library
+
+  function renderAlbums() {
+    els.albumList.textContent = '';
+    state.reels.forEach(function (r, i) {
+      var li = document.createElement('li');
+      li.className = 'album' + (i === state.album ? ' sel' : '');
+      var title = document.createElement('span');
+      title.className = 'nm';
+      title.textContent = r.album || 'untitled';
+      li.className += ' album';
+      var sub = document.createElement('span');
+      sub.className = 'sub';
+      // Reel.sample_rate arrives in Hz; the plate wants kHz. An earlier draft printed "0.096k".
+      var khz = r.sample_rate > 1000 ? Math.round(r.sample_rate / 100) / 10 : r.sample_rate;
+      sub.textContent = (r.artist || '—') + (r.year ? ' · ' + r.year : '');
+      var mt = document.createElement('span');
+      mt.className = 'mt';
+      mt.textContent = r.tracks.length + 't · ' + khz + 'k/' + r.bits + 'b';
+      var line = document.createElement('span');
+      line.appendChild(sub);
+      line.appendChild(mt);
+      li.appendChild(title);
+      li.appendChild(line);
+      li.addEventListener('click', function () { selectAlbum(i); });
+      els.albumList.appendChild(li);
+    });
+  }
+
+  function selectAlbum(i) {
+    state.album = i;
+    renderAlbums();
+    renderTracks();
+  }
+
+  function renderTracks() {
+    els.trackList.textContent = '';
+    var a = state.reels[state.album];
+    if (!a) { state.busy = false; return; }
+    els.contFlag.classList.toggle('on', !!a.continuous);
+    a.tracks.forEach(function (t, i) {
+      var li = document.createElement('li');
+      li.dataset.i = String(i);
+      var num = document.createElement('span');
+      num.className = 'num';
+      num.textContent = (t.track_no || (i + 1));
+      var nm = document.createElement('span');
+      nm.className = 'nm';
+      nm.textContent = t.title || t.path.split('/').pop();
+      var mt = document.createElement('span');
+      mt.className = 'mt';
+      mt.textContent = fmtTime(t.duration_secs) + ' ' + (BITS[t.bit_depth] || '??');
+      li.appendChild(num); li.appendChild(nm); li.appendChild(mt);
+      li.addEventListener('click', function () { playTrack(i); });
+      els.trackList.appendChild(li);
+    });
+    drawTicks(a);
+  }
+
+  function markPlaying(idx) {
+    var kids = els.trackList.children;
+    for (var i = 0; i < kids.length; i++) {
+      kids[i].classList.toggle('playing', i === idx);
+    }
+  }
+
+  function drawTicks(a) {
+    els.scrubTicks.textContent = '';
+    var total = a.tracks.reduce(function (s, t) { return s + (t.duration_secs || 0); }, 0);
+    if (total <= 0) return;
+    var acc = 0;
+    for (var i = 0; i < a.tracks.length - 1; i++) {
+      acc += a.tracks[i].duration_secs || 0;
+      var el = document.createElement('i');
+      el.style.left = ((acc / total) * 100).toFixed(3) + '%';
+      els.scrubTicks.appendChild(el);
+    }
+  }
+
+  function playTrack(i) {
+    if (state.album < 0) return;
+    if (!DEMO) {
+      call('load_reel', { index: state.album }).then(function () {
+        return call('seek_track', { track: i, frame: 0 });
+      }).catch(function (e) { toast(String(e), true); });
+    } else {
+      demoLoad(i);
+    }
+  }
+
+  // ------------------------------------------------------------------ transport
+
+  function transport(which) {
+    if (DEMO) return demoTransport(which);
+    call('transport', { which: which }).catch(function (e) { toast(String(e), true); });
+  }
+
+  els.kPlay.addEventListener('click', function () { transport('play'); });
+  els.kPause.addEventListener('click', function () { transport('pause'); });
+  els.kStop.addEventListener('click', function () { transport('stop'); });
+  els.kNext.addEventListener('click', function () { transport('next'); });
+  els.kPrev.addEventListener('click', function () { transport('prev'); });
+
+  els.kRew.addEventListener('click', function () {
+    if (DEMO) { demo.pos = 0; return; }
+    var d = state.snapshot && state.snapshot.deck;
+    if (!d) return;
+    if (d.track_elapsed_secs > 3) {
+      call('seek_track', { track: d.track_index, frame: 0 }).catch(function (e) { toast(String(e), true); });
+    } else {
+      transport('prev');
+    }
+  });
+
+  els.kFwd.addEventListener('click', function () {
+    if (DEMO) { demo.pos += 15; return; }
+    var d = state.snapshot && state.snapshot.deck;
+    if (!d) return;
+    var f = Math.min(d.track_frames_total, d.track_position_frames + d.reel_rate * 15);
+    call('seek_track', { track: d.track_index, frame: f }).catch(function (e) { toast(String(e), true); });
+  });
+
+  els.scrubTrack.addEventListener('pointerdown', function (ev) {
+    var rect = els.scrubTrack.getBoundingClientRect();
+    var frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
+    if (DEMO) { demo.pos = frac * demo.dur; return; }
+    var d = state.snapshot && state.snapshot.deck;
+    if (!d || !d.track_frames_total) return;
+    call('seek_track', { track: d.track_index, frame: Math.round(frac * d.track_frames_total) })
+      .catch(function (e) { toast(String(e), true); });
+  });
+
+  document.addEventListener('keydown', function (ev) {
+    if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return;
+    if (ev.code === 'Space') { ev.preventDefault(); transport(state.transport === 'Playing' ? 'pause' : 'play'); }
+    else if (ev.key === 'ArrowRight') transport('next');
+    else if (ev.key === 'ArrowLeft') transport('prev');
+    else if (ev.key === 's' || ev.key === 'S') transport('stop');
+  });
+
+  // ------------------------------------------------------------------ settings
+
+  function cfgFromForm() {
+    return {
+      trim_db: parseFloat(els.trim.value || '0'),
+      limiter_enabled: !!els.limOn.checked,
+      ceiling_dbtp: parseFloat(els.limCeil.value || '-1'),
+      lookahead_ms: parseFloat(els.limLook.value || '3'),
+      release_ms: parseFloat(els.limRel.value || '120'),
+      vu_reference_db: parseFloat(els.vuRef.value || '-18'),
+      buffer_ms: parseInt(els.bufMs.value || '250', 10)
+    };
+  }
+
+  function applyConfig() {
+    var c = cfgFromForm();
+    state.vuAlign = c.vu_reference_db;
+    vuL.setReference(c.vu_reference_db);
+    vuR.setReference(c.vu_reference_db);
+    if (!DEMO) call('set_config', { cfg: c }).catch(function (e) { toast(String(e), true); });
+  }
+
+  els.trim.addEventListener('input', function () {
+    var v = parseFloat(els.trim.value);
+    els.trimVal.textContent = (v >= 0 ? '+' : '') + v.toFixed(1) + ' dB';
+  });
+  els.trim.addEventListener('change', applyConfig);
+  els.btnApply.addEventListener('click', function () {
+    applyConfig();
+    toast('settings applied');
+  });
+  els.limOn.addEventListener('change', applyConfig);
+
+  function refreshDevices() {
+    if (DEMO) {
+      state.devices = [
+        { id: 'demo-1', name: 'Studio DAC (USB)', host: 'CoreAudio', manufacturer: '', rates: [44100, 48000, 88200, 96000, 192000], channels: [2], formats: ['F32'], is_default: true }
+      ];
+    } else {
+      call('list_devices').then(function (d) { state.devices = d || []; renderDevices(); })
+        .catch(function (e) { toast(String(e), true); });
+      return;
+    }
+    renderDevices();
+  }
+
+  function renderDevices() {
+    els.deviceSel.textContent = '';
+    state.devices.forEach(function (d) {
+      var o = document.createElement('option');
+      o.value = d.id;
+      o.textContent = d.name + (d.is_default ? '  (default)' : '') + ' · ' + (d.rates[d.rates.length - 1] || 0) + 'k max';
+      els.deviceSel.appendChild(o);
+    });
+    els.deviceSel.onchange = function () {
+      if (DEMO) return;
+      call('set_device', { id: els.deviceSel.value }).then(function () { toast('output device changed'); })
+        .catch(function (e) { toast(String(e), true); });
+    };
+  }
+
+  els.btnOpen.addEventListener('click', function () {
+    if (DEMO) { demoLibrary(); return; }
+    if (!T.dialog) { toast('folder dialog unavailable', true); return; }
+    T.dialog.open({ directory: true, multiple: false, title: 'Choose your music folder' })
+      .then(function (path) {
+        if (!path) return;
+        els.scanInfo.textContent = 'scanning ' + path + ' …';
+        return call('scan_library', { root: path, maxAlbums: 800 });
+      })
+      .catch(function (e) { toast(String(e), true); });
+  });
+
+  function bindEvents() {
+    if (!T || !T.event) return;
+    T.event.listen('audioflow://reels', function (ev) {
+      var p = ev.payload || {};
+      state.reels = p.reels || [];
+      infoHome = p.albums + ' albums · ' + p.tracks + ' tracks · ' +
+        (p.seconds || 0).toFixed(1) + ' s';
+      els.scanInfo.textContent = infoHome;
+      renderAlbums();
+      if (state.reels.length) selectAlbum(0);
+      toast('library ready');
+    });
+    T.event.listen('audioflow://scan', function (ev) {
+      var p = ev.payload || {};
+      if (p.state === 'error') { els.scanInfo.textContent = 'scan failed'; toast(p.error || 'scan failed', true); }
+    });
+    T.event.listen('audioflow://fatal', function (ev) {
+      toast(String(ev.payload || 'engine error'), true);
+    });
+  }
+
+  // ------------------------------------------------------------------ demo programme
+
+  var demo = { pos: 0, dur: 0, track: 0, playing: false, t: 0, order: [], rate: 96 };
+
+  function demoLibrary() {
+    var mk = function (name, n, secs) {
+      var out = [];
+      for (var i = 0; i < n; i++) out.push({
+        path: '/demo/' + name + '/' + (i + 1) + '.flac',
+        title: ['On the Run', 'Breathe', 'Time', 'Us and Them', 'The Great Gig', 'Money'][i % 6] + ' ' + (i + 1),
+        artist: 'Demo Ensemble', album: name, track_no: i + 1, track_total: n,
+        duration_secs: secs[i], duration_frames: Math.round(secs[i] * 96000),
+        sample_rate: 96000, bit_depth: 'S24', codec: 'Flac', channels: 2, disc_no: 1, year: 1973, genre: 'Rock'
+      });
+      return {
+        album: name, artist: 'Demo Ensemble', year: 1973, genre: 'Rock', dir: '/demo/' + name,
+        tracks: out, duration_secs: secs.reduce(function (a, b) { return a + b; }, 0),
+        sample_rate: 96000, bits: '24', codec: 'flac', continuous: true
+      };
+    };
+    state.reels = [
+      mk('Dark Side of the Moon', 8, [3.2, 4.1, 5.0, 3.4, 2.9, 4.4, 3.1, 2.5]),
+      mk('Wish You Were Here', 5, [4.4, 3.2, 5.1, 4.0, 3.6]),
+      mk('Animals', 5, [3.3, 4.7, 5.2, 3.9, 4.4])
+    ];
+    renderAlbums();
+    selectAlbum(0);
+    demoLoad(0);
+    toast('demo library loaded — no engine needed');
+  }
+
+  function demoLoad(i) {
+    var a = state.reels[state.album];
+    demo.track = i;
+    demo.dur = a.tracks[i].duration_secs;
+    demo.pos = 0;
+    demo.playing = true;
+    demo.order = a.tracks.map(function (t) { return t.duration_secs; });
+    state.album = state.album;
+    applySnapshot(demo.snap());
+  }
+
+  function demoTransport(which) {
+    if (which === 'play') demo.playing = true;
+    if (which === 'pause') demo.playing = false;
+    if (which === 'stop') { demo.playing = false; demo.pos = 0; }
+    if (which === 'next') { demo.track = Math.min(demo.track + 1, 7); demo.pos = 0; }
+    if (which === 'prev') { demo.track = Math.max(demo.track - 1, 0); demo.pos = 0; }
+  }
+
+  demo.snap = function () {
+    var a = state.reels[state.album];
+    var rate = 96000;
+    return {
+      deck: {
+        transport: demo.playing ? 'Playing' : 'Paused',
+        track_index: demo.track,
+        album_position_frames: Math.round(demo.pos * rate),
+        track_position_frames: Math.round(demo.pos * rate),
+        reel_rate: rate,
+        channels: 2,
+        album_frames_total: Math.round((a ? a.duration_secs : 0) * rate),
+        track_frames_total: Math.round(demo.dur * rate),
+        elapsed_secs: demo.pos,
+        track_elapsed_secs: demo.pos,
+        duration_secs: demo.dur,
+        lookahead_frames: 24000,
+        latency_frames: 1180,
+        pipeline: {
+          resampled: false, gain_applied: Math.abs(parseFloat(els.trim.value)) > 0.001,
+          limiter_engaged: demo.guarding > 0.05, channel_adapted: false,
+          bit_perfect: !els.limOn.checked && Math.abs(parseFloat(els.trim.value)) < 0.001,
+          source_rate: rate, device_rate: rate, source_bits: 'S24'
+        },
+        gain_reduction_db: demo.guarding || 0,
+        limiter_engaged: (demo.guarding || 0) < -0.05
+      },
+      meters: {
+        vu_l: demo.vuL, vu_r: demo.vuR,
+        ppm_l: demo.vuL + 4, ppm_r: demo.vuR + 4,
+        peak_l: demo.vuL + 7, peak_r: demo.vuR + 7,
+        true_peak_l: demo.tpL, true_peak_r: demo.tpR,
+        block_peak_l: demo.vuL + 5, block_peak_r: demo.vuR + 5,
+        gain_reduction_db: demo.guarding || 0,
+        over: (demo.tpL > -1 || demo.tpR > -1),
+        caught_peaks: demo.caught || 0
+      }
+    };
+  };
+
+  function demoStep(dt) {
+    demo.t += dt;
+    var a = state.reels[state.album];
+    if (!a) { vuL.set(-80, false, -80); vuR.set(-80, false, -80); return; }
+    if (demo.playing) {
+      demo.pos += dt;
+      if (demo.pos > demo.dur) {
+        demo.pos = 0;
+        demo.track = Math.min(demo.track + 1, a.tracks.length - 1);
+        demo.dur = a.tracks[demo.track].duration_secs;
+      }
+    }
+    // a plausible orchestration of levels: slow form, faster phrasing, random transients
+    var t = demo.t;
+    var form = -16 + 5 * Math.sin(t * 0.21) + 2.5 * Math.sin(t * 0.73 + 1.1);
+    var phrase = 3.2 * Math.sin(t * 1.9) + 1.6 * Math.sin(t * 3.7 + 0.4);
+    var hit = (Math.random() < 0.035) ? 6 + Math.random() * 8 : 0;
+    demo.vuL = form + phrase + hit * 0.5;
+    demo.vuR = form + phrase * 0.8 - 1.2 + hit * 0.7;
+    demo.tpL = demo.vuL + 7 + hit * 0.6;
+    demo.tpR = demo.vuR + 7 + hit * 0.5;
+    demo.guarding = demo.tpL > -1 ? -1 - (demo.tpL + 1) * 0.6 : 0;
+    demo.caught = (demo.caught || 0) + (demo.guarding < -0.2 ? 1 : 0);
+    var snap = demo.snap();
+    applySnapshot(snap);
+  }
+
+  // ------------------------------------------------------------------ boot
+
+  function boot() {
+    applyConfig();
+    refreshDevices();
+    bindEvents();
+    startPolling();
+    if (DEMO) {
+      demoLibrary();
+      infoHome = 'demo mode — no engine attached';
+      els.scanInfo.textContent = infoHome;
+    } else {
+      // Auto-open the library the environment points at, so launching the deck lands on music
+      // instead of an empty list waiting for a click.
+      call('default_library').then(function (p) {
+        if (!p) return;
+        infoHome = 'scanning ' + p + ' …';
+        els.scanInfo.textContent = infoHome;
+        return call('scan_library', { root: p, maxAlbums: 800 });
+      }).catch(function () { });
+      call('app_info').then(function (i) {
+        infoHome = 'v' + i.version + ' · ' + i.platform + '/' + i.arch + ' · ' + i.profile;
+        els.scanInfo.textContent = infoHome;
+      }).catch(function () { });
+    }
+    requestAnimationFrame(frame);
+    window.addEventListener('resize', function () {
+      vuL.resize();
+      vuR.resize();
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();

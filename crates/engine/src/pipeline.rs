@@ -1,0 +1,743 @@
+//! The gapless stream: reel → decode → channel adapt → [resample] → [trim] → limit → ring.
+//!
+//! Gapless is structural, not a trick played at the boundary. One producer thread walks the reel
+//! and writes into a single continuous ring buffer; when a file runs out it opens the next file and
+//! keeps writing into the same stream. The audio path has no concept of "end of track", which is
+//! exactly how a continuous album (*Dark Side of the Moon*, *The Wall*, any live set) is meant to
+//! behave — the tape does not stop between tracks.
+//!
+//! Threading:
+//!
+//! * **feeder thread** — all heavy work (file IO, decode, DSP). May block; never runs in the audio
+//!   callback.
+//! * **audio callback** — drains the ring, converts to the device sample format, advances the
+//!   position and feeds the meters. Lock-free: `rtrb` plus relaxed atomics.
+//!
+//! Counters, deliberately separate because they answer different questions:
+//!
+//! * `seq_written` / `seq_consumed` — monotonic ring cursors. Used for queue depth and for the
+//!   seek drain barrier. Never reset.
+//! * `pos` — album position in output frames of what the listener is hearing. A seek sets this
+//!   directly, which is why the ring cursors cannot double as position.
+//! * `starts[i]` — album position where track *i* begins, recorded by the feeder as it crosses the
+//!   boundary, so the seek bar and the tape counter agree with the sound even after the reel has
+//!   been rewound.
+
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::Arc;
+
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::decoder::FileStream;
+use crate::limiter::{LimiterReport, PeakGuard};
+use crate::model::{db_to_lin, EngineConfig, Hertz, PipelineFacts, TrackInfo, Transport};
+use crate::resampler::Resampler;
+
+/// Frames pulled from the decoder per iteration: ~23 ms at 44.1 kHz, comfortably larger than the
+/// limiter's look-ahead so every gain schedule is computed from real future samples.
+pub const BLOCK_FRAMES: usize = 1024;
+
+/// Commands from the UI thread to the feeder.
+#[derive(Clone, Debug)]
+pub enum Cmd {
+    Quit,
+    Pause,
+    Resume,
+    /// Jump to (track index, frame within that track).
+    Seek {
+        track: usize,
+        frame: u64,
+    },
+    Config(EngineConfig),
+}
+
+/// Shared status between feeder, callback and UI.
+pub struct FeedStatus {
+    pub transport: AtomicU8,
+    pub seq_written: AtomicU64,
+    pub seq_consumed: AtomicU64,
+    pub barrier: AtomicU64,
+    pub pos: AtomicU64,
+    pub track: AtomicU32,
+    pub device_rate: AtomicU32,
+    pub channels: AtomicU32,
+    /// DSP latency in output frames (limiter delay line + resampler group delay).
+    pub latency_frames: AtomicU32,
+    pub limiter_red_db: AtomicU32,
+    pub limiter_in_tp_db: AtomicU32,
+    pub limiter_engaged: AtomicBool,
+    pub caught_peaks: AtomicU64,
+    pub starts: parking_lot::Mutex<Vec<u64>>,
+    pub facts: parking_lot::Mutex<PipelineFacts>,
+    pub error: parking_lot::Mutex<Option<String>>,
+}
+
+impl FeedStatus {
+    pub fn new() -> Arc<FeedStatus> {
+        Arc::new(FeedStatus {
+            transport: AtomicU8::new(Transport::Stopped as u8),
+            seq_written: AtomicU64::new(0),
+            seq_consumed: AtomicU64::new(0),
+            barrier: AtomicU64::new(0),
+            pos: AtomicU64::new(0),
+            track: AtomicU32::new(0),
+            device_rate: AtomicU32::new(44100),
+            channels: AtomicU32::new(2),
+            latency_frames: AtomicU32::new(0),
+            limiter_red_db: AtomicU32::new(0.0f32.to_bits()),
+            limiter_in_tp_db: AtomicU32::new((-144.0f32).to_bits()),
+            limiter_engaged: AtomicBool::new(false),
+            caught_peaks: AtomicU64::new(0),
+            starts: parking_lot::Mutex::new(vec![0]),
+            facts: parking_lot::Mutex::new(PipelineFacts::default()),
+            error: parking_lot::Mutex::new(None),
+        })
+    }
+
+    pub fn transport(&self) -> Transport {
+        match self.transport.load(Ordering::Relaxed) {
+            1 => Transport::Playing,
+            2 => Transport::Paused,
+            3 => Transport::Seeking,
+            4 => Transport::Eof,
+            _ => Transport::Stopped,
+        }
+    }
+
+    pub fn set_transport(&self, t: Transport) {
+        self.transport.store(t as u8, Ordering::Relaxed);
+    }
+
+    pub fn position_frames(&self) -> u64 {
+        self.pos.load(Ordering::Relaxed)
+    }
+
+    pub fn lookahead_frames(&self) -> u64 {
+        self.seq_written
+            .load(Ordering::Relaxed)
+            .saturating_sub(self.seq_consumed.load(Ordering::Relaxed))
+    }
+
+    pub fn reset_meters(&self) {
+        self.limiter_red_db
+            .store(0.0f32.to_bits(), Ordering::Relaxed);
+        self.limiter_in_tp_db
+            .store((-144.0f32).to_bits(), Ordering::Relaxed);
+        self.limiter_engaged.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Convert a frame count between two rates.
+#[inline]
+pub fn frames_at(frames: u64, rate_in: Hertz, rate_out: Hertz) -> u64 {
+    if rate_in == 0 {
+        frames
+    } else {
+        (frames * rate_out as u64) / rate_in as u64
+    }
+}
+
+/// Ring endpoints, split across the thread boundary.
+/// A single interleaved ring holds the whole multichannel stream.
+///
+/// Interleaved beats per-channel rings here for two reasons: every push and pop is one contiguous
+/// copy, and because both ends always move in multiples of the channel count, a partially written
+/// frame cannot swap channels — the alignment is a property of the stream, not of the buffer.
+pub struct RingHandles {
+    pub tx: Producer<f32>,
+    pub rx: Consumer<f32>,
+    pub capacity_samples: usize,
+}
+
+impl RingHandles {
+    pub fn new(channels: usize, capacity_frames: usize) -> RingHandles {
+        let cap = (capacity_frames.max(1024) * channels.max(1)).next_power_of_two();
+        let (tx, rx) = RingBuffer::<f32>::new(cap);
+        RingHandles {
+            tx,
+            rx,
+            capacity_samples: cap,
+        }
+    }
+}
+
+/// Everything the feeder thread owns.
+pub struct Feeder {
+    pub reel: Vec<TrackInfo>,
+    pub status: Arc<FeedStatus>,
+    pub producer: Producer<f32>,
+    pub ring_capacity_samples: usize,
+    pub rx: std::sync::mpsc::Receiver<Cmd>,
+    pub config: EngineConfig,
+    pub device_rate: Hertz,
+    pub device_channels: u16,
+}
+
+/// Run the feeder until told to quit.
+pub fn run(mut f: Feeder) {
+    let status = f.status.clone();
+    status.set_transport(Transport::Playing);
+    status.device_rate.store(f.device_rate, Ordering::Relaxed);
+    status
+        .channels
+        .store(f.device_channels as u32, Ordering::Relaxed);
+
+    let ch = f.device_channels as usize;
+    let cap = f.ring_capacity_samples.max(4096);
+
+    let mut current: Option<FileStream> = None;
+    let mut cur_rate: Hertz = f.device_rate;
+    let mut cur_ch: usize = ch;
+    let mut track_ix: usize = 0;
+    let mut raw: Vec<f32> = Vec::with_capacity(BLOCK_FRAMES * 8);
+    let mut adapted: Vec<f32> = Vec::with_capacity(BLOCK_FRAMES * 8);
+    let mut staged: Vec<f32> = Vec::with_capacity(BLOCK_FRAMES * 8);
+    let mut limited: Vec<f32> = vec![0.0; BLOCK_FRAMES * 8];
+    let mut limiter = PeakGuard::new(ch.max(1), f.device_rate);
+    limiter.set_enabled(f.config.limiter_enabled);
+    limiter.set_ceiling_db(f.config.ceiling_dbtp);
+    limiter.set_lookahead_ms(f.config.lookahead_ms);
+    let mut resampler: Option<Resampler> = None;
+
+    let mut seq: u64 = status.seq_written.load(Ordering::Relaxed);
+    let mut album: u64 = status.pos.load(Ordering::Relaxed);
+    let mut fails = 0usize;
+
+    'outer: loop {
+        // ---------- control --------------------------------------------------------
+        while let Ok(cmd) = f.rx.try_recv() {
+            match cmd {
+                Cmd::Quit => break 'outer,
+                Cmd::Pause => status.set_transport(Transport::Paused),
+                Cmd::Resume => status.set_transport(Transport::Playing),
+                Cmd::Config(cfg) => {
+                    let changed = cfg.limiter_enabled != f.config.limiter_enabled
+                        || (cfg.ceiling_dbtp - f.config.ceiling_dbtp).abs() > 1e-4
+                        || (cfg.lookahead_ms - f.config.lookahead_ms).abs() > 1e-3;
+                    f.config = cfg;
+                    if changed {
+                        limiter.set_enabled(cfg.limiter_enabled);
+                        limiter.set_ceiling_db(cfg.ceiling_dbtp);
+                        limiter.set_lookahead_ms(cfg.lookahead_ms);
+                    }
+                    refresh_facts(&status, &f.config, resampler.is_some(), &limiter);
+                }
+                Cmd::Seek { track, frame } => {
+                    let track = track.min(f.reel.len().saturating_sub(1));
+                    let Some(ti) = f.reel.get(track).cloned() else {
+                        continue;
+                    };
+                    status.set_transport(Transport::Seeking);
+                    let new_stream = match FileStream::open(std::path::Path::new(&ti.path)) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            *status.error.lock() = Some(format!("seek: {e}"));
+                            status.set_transport(Transport::Playing);
+                            continue;
+                        }
+                    };
+                    let src_rate = new_stream.sample_rate();
+                    let src_ch = new_stream.channels();
+                    let base = track_start_out(&status, &f.reel, track, f.device_rate);
+                    let target = base + frames_at(frame, src_rate, f.device_rate);
+
+                    resampler = if src_rate != f.device_rate {
+                        Resampler::new(src_rate, f.device_rate, src_ch.max(1)).ok()
+                    } else {
+                        None
+                    };
+                    if limiter.channels() != ch {
+                        limiter.reconfigure(ch, f.device_rate);
+                    }
+                    // The guard's delay line still holds the tail of the old position: drop it,
+                    // otherwise a seek would play audio from where the listener used to be.
+                    limiter.reset();
+                    if frame > 0 {
+                        let _ = new_stream.position();
+                    }
+                    let mut stream = new_stream;
+                    if frame > 0 {
+                        let _ = stream.seek_frame(frame);
+                    }
+                    current = Some(stream);
+                    cur_rate = src_rate;
+                    cur_ch = src_ch;
+                    track_ix = track;
+                    status.track.store(track as u32, Ordering::Relaxed);
+
+                    // Discard everything the ring still holds from the old position, then resume
+                    // counting album position from the target.
+                    status.barrier.store(seq, Ordering::Relaxed);
+                    album = target;
+                    status.pos.store(target, Ordering::Relaxed);
+                    status.starts.lock().record(track, target);
+                    fails = 0;
+                    refresh_facts(&status, &f.config, resampler.is_some(), &limiter);
+                    status.set_transport(Transport::Playing);
+                }
+            }
+        }
+
+        let t = status.transport();
+        if t == Transport::Paused || t == Transport::Stopped {
+            std::thread::sleep(std::time::Duration::from_millis(4));
+            continue;
+        }
+
+        // ---------- source ----------------------------------------------------------
+        if current.is_none() {
+            if track_ix >= f.reel.len() {
+                if status.lookahead_frames() == 0 {
+                    status.set_transport(Transport::Eof);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
+            let ti = f.reel[track_ix].clone();
+            match FileStream::open(std::path::Path::new(&ti.path)) {
+                Ok(s) => {
+                    cur_rate = s.sample_rate();
+                    cur_ch = s.channels();
+                    current = Some(s);
+                    fails = 0;
+                    status.starts.lock().record(track_ix, album);
+                    resampler = if cur_rate != f.device_rate {
+                        Resampler::new(cur_rate, f.device_rate, cur_ch.max(1)).ok()
+                    } else {
+                        None
+                    };
+                    if limiter.channels() != ch {
+                        limiter.reconfigure(ch, f.device_rate);
+                    }
+                    refresh_facts(&status, &f.config, resampler.is_some(), &limiter);
+                }
+                Err(e) => {
+                    fails += 1;
+                    *status.error.lock() = Some(format!("{}: {e}", ti.path));
+                    if fails >= 4 {
+                        status.set_transport(Transport::Stopped);
+                        break 'outer;
+                    }
+                    track_ix += 1;
+                    continue;
+                }
+            }
+        }
+
+        // ---------- read ------------------------------------------------------------
+        let got = {
+            let s = current.as_mut().unwrap();
+            raw.clear();
+            match s.read_frames(&mut raw, BLOCK_FRAMES) {
+                Ok(n) => n,
+                Err(e) => {
+                    *status.error.lock() = Some(format!("decode: {e}"));
+                    0
+                }
+            }
+        };
+
+        if got == 0 {
+            // --- end of file ---------------------------------------------------------
+            // The resampler is only flushed when the *next* track needs a different ratio,
+            // because flushing resets the filter history and would drop the join. Staying in one
+            // continuous filter run across a boundary is what keeps a resampled album gapless:
+            // the last samples of track 6 and the first of track 7 pass through the same taps.
+            // The limiter's delay line is likewise never flushed here; its contents are this
+            // track's tail and they emerge as the next track's samples are pushed in.
+            let next_rate = f.reel.get(track_ix + 1).map(|t| t.sample_rate).unwrap_or(0);
+            if resampler.is_some() && next_rate != cur_rate {
+                if let Some(r) = resampler.as_mut() {
+                    let mut tail = Vec::with_capacity(BLOCK_FRAMES * ch);
+                    let p = r.flush(&mut tail) as u64;
+                    if p > 0 {
+                        let w = write_ring(&mut f.producer, &tail, ch) as u64;
+                        seq += w;
+                        album += w;
+                        status.seq_written.store(seq, Ordering::Relaxed);
+                    }
+                    resampler = None;
+                }
+            }
+            current = None;
+            track_ix += 1;
+            status.track.store(
+                track_ix.min(f.reel.len().saturating_sub(1)) as u32,
+                Ordering::Relaxed,
+            );
+
+            if track_ix >= f.reel.len() {
+                // End of reel: push silence through the guard so its delay line empties and the
+                // final frames are actually heard.
+                let want = limiter.latency_frames();
+                let mut sent = 0usize;
+                while sent < want {
+                    let zeros = vec![0.0f32; BLOCK_FRAMES * ch];
+                    limited.clear();
+                    limited.resize(BLOCK_FRAMES * ch, 0.0);
+                    let rep = limiter.process(&zeros, &mut limited, BLOCK_FRAMES);
+                    publish_limiter(&status, rep);
+                    let n = write_ring(&mut f.producer, &limited, ch);
+                    seq += n as u64;
+                    album += n as u64;
+                    status.seq_written.store(seq, Ordering::Relaxed);
+                    sent += BLOCK_FRAMES;
+                    if n == 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                }
+                limiter.reset();
+                let mut waited = 0;
+                while status.lookahead_frames() > 0 && waited < 2000 {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    waited += 1;
+                }
+                status.set_transport(Transport::Eof);
+            }
+            continue;
+        }
+
+        // ---------- adapt / resample / trim / limit ---------------------------------
+        adapted.clear();
+        adapt(&raw, got, cur_ch, ch, &mut adapted);
+
+        staged.clear();
+        let out_frames;
+        if let Some(r) = resampler.as_mut() {
+            out_frames = r.process(&adapted, got, &mut staged);
+        } else {
+            staged.extend_from_slice(&adapted);
+            out_frames = staged.len() / ch.max(1);
+        }
+        if out_frames == 0 {
+            continue;
+        }
+
+        let trim = f.config.trim_db;
+        if trim.abs() > 1e-6 {
+            let g = db_to_lin(trim);
+            for v in staged.iter_mut().take(out_frames * ch) {
+                *v *= g;
+            }
+        }
+
+        limited.clear();
+        limited.resize(out_frames * ch, 0.0);
+        if limiter.channels() != ch {
+            limiter.reconfigure(ch, f.device_rate);
+        }
+        let rep = limiter.process(&staged, &mut limited, out_frames);
+        publish_limiter(&status, rep);
+
+        let pushed = write_ring(&mut f.producer, &limited, ch) as u64;
+        seq += pushed;
+        album += pushed;
+        status.seq_written.store(seq, Ordering::Relaxed);
+        status.latency_frames.store(
+            (limiter.latency_frames() + resampler.as_ref().map(|r| r.latency_frames()).unwrap_or(0))
+                as u32,
+            Ordering::Relaxed,
+        );
+        let _ = cur_rate;
+
+        // ---------- throttle --------------------------------------------------------
+        let fill = seq.saturating_sub(status.seq_consumed.load(Ordering::Relaxed));
+        if fill + BLOCK_FRAMES as u64 * 2 >= cap as u64 {
+            std::thread::sleep(std::time::Duration::from_micros(500));
+        }
+    }
+
+    status.set_transport(Transport::Stopped);
+}
+
+/// Helper on the starts table: set/extend the entry for `track`.
+trait RecordStart {
+    fn record(&mut self, track: usize, at: u64);
+}
+impl RecordStart for Vec<u64> {
+    fn record(&mut self, track: usize, at: u64) {
+        while self.len() < track {
+            let last = *self.last().unwrap_or(&0);
+            self.push(last);
+        }
+        if self.len() == track {
+            self.push(at);
+        } else {
+            self[track] = at;
+            self.truncate(track + 1);
+        }
+    }
+}
+
+fn publish_limiter(status: &Arc<FeedStatus>, rep: LimiterReport) {
+    status
+        .limiter_red_db
+        .store(rep.reduction_db.to_bits(), Ordering::Relaxed);
+    status
+        .limiter_in_tp_db
+        .store(rep.input_true_peak_db.to_bits(), Ordering::Relaxed);
+    status.limiter_engaged.store(rep.engaged, Ordering::Relaxed);
+    if rep.caught > 0 {
+        status.caught_peaks.fetch_add(rep.caught, Ordering::Relaxed);
+    }
+}
+
+/// Album position where track `t` begins: the feeder's measured value if it has been there,
+/// otherwise the sum of declared durations.
+pub fn track_start_out(
+    status: &Arc<FeedStatus>,
+    reel: &[TrackInfo],
+    t: usize,
+    dev_rate: Hertz,
+) -> u64 {
+    {
+        let st = status.starts.lock();
+        if let Some(&v) = st.get(t) {
+            return v;
+        }
+    }
+    let mut acc = 0u64;
+    for ti in reel.iter().take(t.min(reel.len())) {
+        acc += frames_at(ti.duration_frames, ti.sample_rate.max(1), dev_rate);
+    }
+    acc
+}
+
+/// Interleaved write; returns whole frames written.
+pub fn write_ring(producer: &mut Producer<f32>, data: &[f32], channels: usize) -> usize {
+    if channels == 0 || data.len() < channels {
+        return 0;
+    }
+    let frames = data.len() / channels;
+    // whole frames only, so the read side stays channel-aligned forever
+    let room = producer.slots() / channels;
+    let n = frames.min(room);
+    if n == 0 {
+        return 0;
+    }
+    let (pushed, _rest) = producer.push_partial_slice(&data[..n * channels]);
+    pushed.len() / channels
+}
+
+/// Downmix / upmix to the device channel count.
+pub fn adapt(input: &[f32], frames: usize, from: usize, to: usize, out: &mut Vec<f32>) {
+    if from == to {
+        out.extend_from_slice(&input[..frames * from]);
+        return;
+    }
+    out.reserve(frames * to);
+    match (from, to) {
+        (1, 2) => {
+            for &s in &input[..frames] {
+                out.push(s);
+                out.push(s);
+            }
+        }
+        (2, 1) => {
+            for f in 0..frames {
+                out.push((input[f * 2] + input[f * 2 + 1]) * 0.5);
+            }
+        }
+        (from, 2) if from > 2 => {
+            // Lo/Ro fold: LFE dropped, centre and surrounds folded at roughly -3 dB, normalised so
+            // a full-scale surround source cannot exceed full scale afterwards.
+            // weights sum to <= 1 so a full-scale source on every channel cannot exceed it
+            let (l_w, c_w, s_w): (f32, f32, f32) = match from {
+                6 => (0.50, 0.30, 0.10),
+                8 => (0.40, 0.25, 0.075),
+                _ => (0.50, 0.30, 0.10),
+            };
+            for f in 0..frames {
+                let b = f * from;
+                let g = |i: usize| *input.get(b + i).unwrap_or(&0.0);
+                let (l, r, c) = (g(0), g(1), if from >= 3 { g(2) } else { 0.0 });
+                let sl = if from >= 6 { g(4) } else { 0.0 };
+                let sr = if from >= 6 { g(5) } else { 0.0 };
+                let sls = if from >= 8 { g(6) } else { 0.0 };
+                let srs = if from >= 8 { g(7) } else { 0.0 };
+                out.push(l * l_w + c * c_w + (sl + sls) * s_w);
+                out.push(r * l_w + c * c_w + (sr + srs) * s_w);
+            }
+        }
+        (1, n) => {
+            for &s in &input[..frames] {
+                for c in 0..n {
+                    out.push(if c < 2 { s } else { 0.0 });
+                }
+            }
+        }
+        (from, to) => {
+            for f in 0..frames {
+                for c in 0..to {
+                    out.push(if c < from { input[f * from + c] } else { 0.0 });
+                }
+            }
+        }
+    }
+}
+
+fn refresh_facts(
+    status: &Arc<FeedStatus>,
+    cfg: &EngineConfig,
+    resampled: bool,
+    limiter: &PeakGuard,
+) {
+    let mut f = status.facts.lock();
+    let engaged = cfg.limiter_enabled && limiter.last_report().engaged;
+    f.resampled = resampled;
+    f.gain_applied = cfg.trim_db.abs() > 1e-6;
+    f.limiter_engaged = engaged;
+    f.bit_perfect =
+        !resampled && !f.gain_applied && !engaged && !f.channel_adapted && cfg.trim_db.abs() < 1e-6;
+}
+
+/// Geometry to request from the device for a whole reel.
+pub fn reel_geometry(reel: &[TrackInfo], want_rate: Option<Hertz>) -> (Hertz, u16) {
+    let rate = want_rate.unwrap_or_else(|| {
+        reel.first()
+            .map(|t| t.sample_rate)
+            .filter(|r| *r > 0)
+            .unwrap_or(44100)
+    });
+    let ch = reel
+        .iter()
+        .map(|t| t.channels.max(1))
+        .max()
+        .filter(|c| *c <= 8)
+        .unwrap_or(2);
+    (rate, ch)
+}
+
+pub fn ring_capacity(rate: Hertz, buffer_ms: u32) -> usize {
+    (((buffer_ms.max(20)) as usize * rate as usize) / 1000).clamp(4096, 64 * 1024)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::TrackInfo;
+
+    fn interleaved(frames: usize, ch: usize, v: f32) -> Vec<f32> {
+        let mut out = Vec::with_capacity(frames * ch);
+        for f in 0..frames {
+            for c in 0..ch {
+                out.push(v + f as f32 * 0.001 + c as f32);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn ring_round_trip_keeps_channels_aligned() {
+        let mut r = RingHandles::new(2, 8192);
+        let data = interleaved(1000, 2, 0.25);
+        let n = write_ring(&mut r.tx, &data, 2);
+        assert_eq!(n, 1000);
+        let mut out = vec![0.0f32; 1000 * 2];
+        let (got, _) = r.rx.pop_partial_slice(&mut out);
+        assert_eq!(got.len(), 2000);
+        for f in 0..1000 {
+            for c in 0..2 {
+                assert_eq!(
+                    out[f * 2 + c],
+                    0.25 + f as f32 * 0.001 + c as f32,
+                    "f{f} c{c}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ring_never_writes_a_torn_frame() {
+        let mut r = RingHandles::new(2, 64);
+        let cap_frames = r.tx.slots() / 2;
+        let data = interleaved(cap_frames + 6, 2, 0.5);
+        let n = write_ring(&mut r.tx, &data, 2);
+        assert_eq!(n, cap_frames, "must stop at a whole frame boundary");
+        assert_eq!(r.tx.slots() % 2, 0, "free space must stay frame-aligned");
+        assert_eq!(r.rx.slots() % 2, 0, "filled space must stay frame-aligned");
+    }
+
+    #[test]
+    fn ring_wraps_without_swapping_channels() {
+        let mut r = RingHandles::new(2, 64);
+        // advance the cursor by an odd number of frames, then fill again
+        let a = interleaved(10, 2, 0.1);
+        assert_eq!(write_ring(&mut r.tx, &a, 2), 10);
+        let mut drop = vec![0.0f32; 10 * 2];
+        let _ = r.rx.pop_partial_slice(&mut drop).0.len();
+        let b = interleaved(60, 2, 0.7);
+        let n = write_ring(&mut r.tx, &b, 2);
+        let mut out = vec![0.0f32; n * 2];
+        let (got, _) = r.rx.pop_partial_slice(&mut out);
+        assert_eq!(got.len(), n * 2);
+        for f in 0..got.len() / 2 {
+            // ch0 must be 0.7+.. and ch1 exactly 1.0 higher than ch0 (see interleaved())
+            assert!(
+                (out[f * 2 + 1] - out[f * 2] - 1.0).abs() < 1e-6,
+                "channel swap at frame {f}: {:?}",
+                &out[f * 2..f * 2 + 2]
+            );
+        }
+    }
+
+    #[test]
+    fn surround_fold_stays_inside_full_scale() {
+        let mut inp = Vec::new();
+        for _ in 0..4 {
+            inp.extend_from_slice(&[1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+        }
+        let mut out = Vec::new();
+        adapt(&inp, 4, 6, 2, &mut out);
+        assert_eq!(out.len(), 8);
+        for &v in &out {
+            assert!(v > 0.7 && v <= 1.0 + 1e-6, "folded value {v}");
+        }
+        let mono = vec![0.4f32; 10];
+        let mut out2 = Vec::new();
+        adapt(&mono, 10, 1, 2, &mut out2);
+        assert_eq!(&out2[0..2], &[0.4, 0.4]);
+    }
+
+    #[test]
+    fn frame_rate_math_is_exact_for_whole_seconds() {
+        assert_eq!(frames_at(44100, 44100, 48000), 48000);
+        assert_eq!(frames_at(96000, 96000, 48000), 48000);
+        assert_eq!(frames_at(192000, 192000, 44100), 44100);
+        assert_eq!(frames_at(1000, 48000, 48000), 1000);
+    }
+
+    #[test]
+    fn starts_table_tracks_the_feeder_cursor() {
+        let mut v = vec![0u64];
+        v.record(1, 1000);
+        v.record(2, 2500);
+        assert_eq!(v, vec![0, 1000, 2500]);
+        v.record(0, 120);
+        assert_eq!(v, vec![120]);
+    }
+
+    #[test]
+    fn track_start_falls_back_to_declared_durations() {
+        let st = FeedStatus::new();
+        let reel = vec![
+            TrackInfo {
+                duration_frames: 44100,
+                sample_rate: 44100,
+                ..Default::default()
+            },
+            TrackInfo {
+                duration_frames: 44100,
+                sample_rate: 44100,
+                ..Default::default()
+            },
+            TrackInfo {
+                duration_frames: 100,
+                sample_rate: 44100,
+                ..Default::default()
+            },
+        ];
+        assert_eq!(track_start_out(&st, &reel, 2, 48000), 96000);
+        assert_eq!(track_start_out(&st, &reel, 0, 48000), 0);
+    }
+}

@@ -148,7 +148,7 @@ instead of sharing the stream. See `crates/app/src/engine_thread.rs`.
 
 ## What is verified, and how
 
-`cargo test -p audioflow-engine` (31 tests) plus three ignored tests that run against a real folder.
+`cargo test -p audioflow-engine` (50 tests) plus three ignored tests that run against a real folder.
 
 | claim | check |
 |---|---|
@@ -171,6 +171,18 @@ Measured, on this machine, against a 192 kHz / 24-bit rip of *The Dark Side Of T
 03.On the Run.flac         — 41 280 000 frames — MD5 MATCH
 gapless OK: 86 522 871 frames across 3 tracks, bit-identical
 ```
+
+Real time is a separate claim from bit transparency, and it was wrong here for a while: the feed
+loop compared its frame count against a ring capacity measured in samples, so past a full ring the
+rest of each block was discarded. Position counters kept advancing by exactly the frames that made
+it, so every meter in the deck read healthy while the music had holes in it. Two things now make
+that visible instead of plausible:
+
+| claim | check |
+|---|---|
+| a device pulling in hardware-sized bites costs no frames | `backpressure.rs`: two tracks, five rate combinations, sample-for-sample against a single-pass reference |
+| the DAC's clock and the feed rate agree | the deck says so — a device that reports one rate and runs another is replanned at the clock it actually uses |
+| nothing was silently padded with silence | `underrun_frames` in the deck state; the path strip names the seconds lost, if any |
 
 Resampler response (192-tap per phase, Kaiser β=10, passband edge 0.95·Nyquist):
 

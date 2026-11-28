@@ -298,7 +298,6 @@
       var title = document.createElement('span');
       title.className = 'nm';
       title.textContent = r.album || 'untitled';
-      li.className += ' album';
       var sub = document.createElement('span');
       sub.className = 'sub';
       // Reel.sample_rate arrives in Hz; the plate wants kHz. An earlier draft printed "0.096k".
@@ -315,6 +314,10 @@
         b.title = 'tracks carved from one image file by a cue sheet';
         mt.appendChild(b);
       }
+      // declared before use: appending to `line` above its declaration threw inside the forEach
+      // callback, which an event listener swallows, so the shelf rendered as an empty list while
+      // the header still reported the albums that had arrived
+      var line = document.createElement('span');
       var rm = document.createElement('button');
       rm.className = 'rm';
       rm.title = 'take this album off the shelf';
@@ -323,10 +326,9 @@
         ev.stopPropagation();
         removeFromShelf(i);
       });
-      line.appendChild(rm);
-      var line = document.createElement('span');
       line.appendChild(sub);
       line.appendChild(mt);
+      line.appendChild(rm);
       li.appendChild(title);
       li.appendChild(line);
       li.addEventListener('click', function () { selectAlbum(i); });
@@ -579,6 +581,18 @@
   function removeFromShelf(i) {
     var r = state.reels[i];
     if (!r) return;
+    if (DEMO) {
+      // no engine to re-read from: drop the reel and repaint
+      state.reels.splice(i, 1);
+      if (state.album === i) {
+        state.album = -1;
+        els.contFlag.classList.remove('on');
+        renderTracks();
+      }
+      else if (state.album > i) state.album -= 1;
+      renderAlbums();
+      return;
+    }
     var next = state.shelf.filter(function (d) { return d !== r.dir; });
     if (state.album === i) state.album = -1;
     setShelf(next);

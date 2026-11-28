@@ -394,6 +394,7 @@ body {
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+  overflow-y: auto;
   border-radius: 12px;
   padding: 14px;
   background: linear-gradient(180deg, #241f1c, #16130f 60%, #100e0c);
@@ -435,7 +436,9 @@ body {
   grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.24fr);
   gap: 10px;
   flex: 1;
-  min-height: 0;
+  /* a shelf that collapses to zero height is invisible rather than short, and that reads as "no
+     albums" — which is exactly the bug when the window is squeezed vertically */
+  min-height: 132px;
 }
 
 .albums, .tracks {

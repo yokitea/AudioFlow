@@ -619,8 +619,9 @@ where
 {
     let mut inter: Vec<f32> = Vec::new();
     let mut scr: Vec<f32> = Vec::new();
+    let cb_st = st.clone();
     let cb = move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
-        callback(data, ch, &mut cons, &mut inter, &mut scr, &mut bank, &st);
+        callback(data, ch, &mut cons, &mut inter, &mut scr, &mut bank, &cb_st);
     };
     let err = move |e: cpal::Error| {
         log::error!("output stream error: {e}");
@@ -628,6 +629,18 @@ where
     let stream = device
         .build_output_stream::<T, _, _>(cfg, cb, err, None)
         .map_err(|e| EngineError::Stream(format!("build_output_stream: {e}")))?;
+    // Let the feeder get ahead before the DAC starts pulling. Started cold, the first hardware
+    // period finds an empty ring and pads it with silence: about 70 ms of nothing bolted onto the
+    // front of every album, which reads as a click and as a lost downbeat on a track that begins on
+    // the first sample. Bounded, so a file that will not open cannot hold the deck here.
+    {
+        let target = (cfg.sample_rate / 25) as u64; // 40 ms
+        let mut waited = 0;
+        while st.lookahead_frames() < target && waited < 200 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            waited += 1;
+        }
+    }
     stream
         .play()
         .map_err(|e| EngineError::Device(format!("start: {e}")))?;

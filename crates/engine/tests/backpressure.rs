@@ -153,35 +153,56 @@ fn a_device_that_pulls_in_bites_costs_no_frames() {
     };
     let h = std::thread::spawn(move || pipeline::run(feeder));
 
-    // Consume like a DAC: one hardware period at a time. Draining whatever is available each pass
-    // means this test cannot be the reason the ring runs dry, so any shortfall is the pipeline's.
+    // Consume like a DAC: one hardware period at a time, and tell the feeder what was taken the way
+    // the output callback does. Draining whatever is available each pass means this test cannot be
+    // the reason the ring runs dry, so any shortfall belongs to the pipeline.
     let period = 480usize; // 5 ms at 96 kHz
     let mut got: Vec<f32> = Vec::new();
     let mut scratch = vec![0.0f32; period * CH];
-    let started = std::time::Instant::now();
+    let mut idle_spins = 0u32;
+    let mut seen_playing = false;
     loop {
         let (v, _) = rx.pop_partial_slice(&mut scratch);
-        let n = v.len();
-        if n > 0 {
-            got.extend_from_slice(v);
+        if v.is_empty() {
+            idle_spins += 1;
+            std::thread::yield_now();
+            if idle_spins.is_multiple_of(500) {
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
         } else {
-            std::thread::sleep(std::time::Duration::from_micros(300));
+            idle_spins = 0;
+            got.extend_from_slice(v);
+            status
+                .seq_consumed
+                .store((got.len() / CH) as u64, Ordering::Relaxed);
         }
         let t = status.transport();
-        if t == Transport::Eof || t == Transport::Stopped {
+        // A fresh FeedStatus starts out Stopped and the feed thread promotes it to Playing a moment
+        // later, so "stopped" only counts as the end once playback was seen to be running.
+        if t == Transport::Playing {
+            seen_playing = true;
+        }
+        if seen_playing && (t == Transport::Eof || t == Transport::Stopped) {
             loop {
                 let (v, _) = rx.pop_partial_slice(&mut scratch);
-                let n = v.len();
-                if n == 0 {
+                if v.is_empty() {
                     break;
                 }
                 got.extend_from_slice(v);
+                status
+                    .seq_consumed
+                    .store((got.len() / CH) as u64, Ordering::Relaxed);
             }
             break;
         }
         assert!(
-            started.elapsed().as_secs() < 60,
-            "feed thread never finished"
+            idle_spins < 2_000_000,
+            "no frames arrived for {} spins: {} delivered, feeder wrote {}, transport {:?}, ring {} samples",
+            idle_spins,
+            got.len() / CH,
+            status.seq_written.load(Ordering::Relaxed),
+            status.transport(),
+            rx.slots()
         );
     }
     // The feed thread lives until it is told to stop, exactly as it does in the deck.

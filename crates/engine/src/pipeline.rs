@@ -431,8 +431,19 @@ pub fn run(mut f: Feeder) {
                     }
                 }
                 limiter.reset();
+                // Wait for the guard's delay line to reach the ring, but stay listening: this loop
+                // used to ignore commands for its full twenty seconds, so a stopped deck kept a
+                // thread alive doing nothing and a test could not tell the two apart.
                 let mut waited = 0;
                 while status.lookahead_frames() > 0 && waited < 2000 {
+                    if let Ok(cmd) = f.rx.try_recv() {
+                        match cmd {
+                            Cmd::Quit => break 'outer,
+                            Cmd::Pause => status.set_transport(Transport::Paused),
+                            Cmd::Resume => status.set_transport(Transport::Playing),
+                            Cmd::Seek { .. } | Cmd::Config(_) => break,
+                        }
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(10));
                     waited += 1;
                 }

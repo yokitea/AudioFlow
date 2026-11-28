@@ -228,7 +228,7 @@ pub fn run(mut f: Feeder) {
                         continue;
                     };
                     status.set_transport(Transport::Seeking);
-                    let new_stream = match FileStream::open(std::path::Path::new(&ti.path)) {
+                    let new_stream = match FileStream::open_track(&ti) {
                         Ok(s) => s,
                         Err(e) => {
                             *status.error.lock() = Some(format!("seek: {e}"));
@@ -294,7 +294,7 @@ pub fn run(mut f: Feeder) {
                 continue;
             }
             let ti = f.reel[track_ix].clone();
-            match FileStream::open(std::path::Path::new(&ti.path)) {
+            match FileStream::open_track(&ti) {
                 Ok(s) => {
                     cur_rate = s.sample_rate();
                     cur_ch = s.channels();

@@ -88,6 +88,23 @@ impl Codec {
     }
 }
 
+/// A frame window inside a single file. Only ever set for a track carved out of an image by a CUE
+/// sheet; `None` means the whole file, with the container's gapless trimming applied.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameRange {
+    pub start: u64,
+    pub end: u64,
+}
+
+impl FrameRange {
+    pub fn len(&self) -> u64 {
+        self.end.saturating_sub(self.start)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.end <= self.start
+    }
+}
+
 /// Metadata for one playable file.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TrackInfo {
@@ -114,6 +131,8 @@ pub struct TrackInfo {
     pub encoder_delay: u32,
     /// Encoder padding frames reported by the container (informational).
     pub encoder_padding: u32,
+    /// Frames to take from the file. `None` reads the whole file.
+    pub range: Option<FrameRange>,
     /// True when the container guarantees an exact sample count (FLAC / WAV / AIFF / ALAC).
     pub frame_count_exact: bool,
 }

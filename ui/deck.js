@@ -294,6 +294,14 @@
       var mt = document.createElement('span');
       mt.className = 'mt';
       mt.textContent = r.tracks.length + 't · ' + khz + 'k/' + r.bits + 'b';
+      // one image + sheet: the boundaries are sectors inside a file, not file joins
+      if (r.tracks.some(function (t) { return t.range; })) {
+        var b = document.createElement('span');
+        b.className = 'cue';
+        b.textContent = 'CUE';
+        b.title = 'tracks carved from one image file by a cue sheet';
+        mt.appendChild(b);
+      }
       var rm = document.createElement('button');
       rm.className = 'rm';
       rm.title = 'take this album off the shelf';

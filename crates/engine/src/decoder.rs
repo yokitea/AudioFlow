@@ -94,18 +94,55 @@ pub struct FileStream {
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
     info: SourceInfo,
-    /// Frames already handed to the caller = the track-local position.
-    emitted: u64,
+    /// Absolute file frame of the next frame to emit. Track-local positions are derived from this by
+    /// subtracting `region_start`, so one number has one meaning and a CUE window cannot drift it.
+    pos: u64,
     carry: VecDeque<f32>,
     eof: bool,
     /// Cached file path so the stream can be rewound by reopening.
     path: std::path::PathBuf,
+    /// Absolute file frame that this stream calls frame 0. Non-zero only for a track carved out of
+    /// a single-file image by a CUE sheet.
+    region_start: u64,
+    /// Frames in the region; `None` runs to end of file.
+    region_len: Option<u64>,
 }
 
 impl FileStream {
+    /// Open whatever a `TrackInfo` points at: a whole file, or a CUE window inside one.
+    pub fn open_track(t: &crate::model::TrackInfo) -> Result<FileStream> {
+        let path = std::path::Path::new(&t.path);
+        match t.range {
+            Some(r) => Self::open_range(path, r.start, Some(r.len())),
+            None => Self::open(path),
+        }
+    }
+
     pub fn open(path: &Path) -> Result<FileStream> {
         let info_seed = Self::open_parts(path)?;
         Ok(info_seed)
+    }
+
+    /// Open a frame window inside a file, as described by a CUE sheet.
+    ///
+    /// The window is entered by seeking, and the stream refuses to read past it, so the rest of the
+    /// engine sees an ordinary track whose `duration_frames` is the window length. Frame-exactness
+    /// is checked rather than assumed: a container that cannot land on the requested frame is an
+    /// error, because guessing would shift every subsequent track boundary.
+    pub fn open_range(path: &Path, start: u64, len: Option<u64>) -> Result<FileStream> {
+        let mut s = Self::open_parts(path)?;
+        s.region_start = start;
+        s.region_len = len;
+        if start > 0 {
+            let landed = s.goto(start)?;
+            if landed != 0 {
+                return Err(EngineError::Seek(format!(
+                    "{}: cannot reach image offset {start}",
+                    path.display()
+                )));
+            }
+        }
+        Ok(s)
     }
 
     fn open_parts(path: &Path) -> Result<FileStream> {
@@ -187,15 +224,18 @@ impl FileStream {
 
         let _ = format.metadata(); // consume queued metadata revisions
 
+        #[allow(clippy::needless_update)]
         Ok(FileStream {
             format,
             decoder,
             track_id: track.id,
             info,
-            emitted: 0,
+            pos: 0,
             carry: VecDeque::new(),
             eof: false,
             path: path.to_path_buf(),
+            region_start: 0,
+            region_len: None,
         })
     }
 
@@ -209,7 +249,7 @@ impl FileStream {
         self.info.sample_rate
     }
     pub fn position(&self) -> u64 {
-        self.emitted
+        self.pos - self.region_start
     }
     pub fn is_eof(&self) -> bool {
         self.eof
@@ -218,9 +258,16 @@ impl FileStream {
         &self.path
     }
 
-    /// Rewind to the start of the file by reopening the container.
+    /// Rewind to the start of this stream's region by reopening the container.
     pub fn rewind(&mut self) -> Result<()> {
-        let fresh = Self::open_parts(&self.path.clone())?;
+        let path = self.path.clone();
+        let (rs, rl) = (self.region_start, self.region_len);
+        let mut fresh = Self::open_parts(&path)?;
+        fresh.region_start = rs;
+        fresh.region_len = rl;
+        if rs > 0 {
+            fresh.goto(rs)?;
+        }
         *self = fresh;
         Ok(())
     }
@@ -230,14 +277,30 @@ impl FileStream {
     pub fn read_frames(&mut self, out: &mut Vec<f32>, want_frames: usize) -> Result<usize> {
         let ch = self.info.channels;
         let mut frames_written = 0usize;
+        // A CUE region ends at its own length, however much audio the file holds after it.
+        let want_frames = match self.region_len {
+            Some(len) => {
+                let end = self.region_start + len;
+                want_frames.min(end.saturating_sub(self.pos) as usize)
+            }
+            None => want_frames,
+        };
+        if want_frames == 0 {
+            self.eof = true;
+            return Ok(0);
+        }
 
-        // 1. Drain the carry queue, frame by frame so alignment is preserved.
+        // 1. Drain the carry queue, frame by frame so alignment is preserved. Frames leaving this
+        // way count exactly like frames straight off the decoder: they are output either way, and a
+        // position that ignored them would understate how much of a CUE window is left and hand the
+        // caller the next track's audio on top.
         while frames_written < want_frames && self.carry.len() >= ch {
             for _ in 0..ch {
                 if let Some(v) = self.carry.pop_front() {
                     out.push(v);
                 }
             }
+            self.pos += 1;
             frames_written += 1;
         }
 
@@ -291,7 +354,7 @@ impl FileStream {
                 self.crinkle(&planes[take_samples..]);
             }
             frames_written += take;
-            self.emitted += take as u64;
+            self.pos += take as u64;
         }
 
         Ok(frames_written)
@@ -311,15 +374,23 @@ impl FileStream {
             self.rewind()?;
             return Ok(0);
         }
-
         self.eof = false;
+        self.goto(self.region_start + target)
+    }
+
+    /// Move to an absolute file frame and report the resulting track-local position.
+    ///
+    /// Separate from `seek_frame` because the region entry point must not go through `rewind`:
+    /// `rewind` restores a region, and calling back into the seek path from there recursed until the
+    /// stack gave out.
+    fn goto(&mut self, abs: u64) -> Result<u64> {
         let landed;
         let seek_ok = self
             .format
             .seek(
                 SeekMode::Accurate,
                 SeekTo::Timestamp {
-                    ts: Timestamp::new(target as i64),
+                    ts: Timestamp::new(abs as i64),
                     track_id: self.track_id,
                 },
             )
@@ -337,21 +408,26 @@ impl FileStream {
                 landed = frames;
                 self.decoder.reset();
                 self.carry.clear();
-                self.emitted = frames;
+                self.pos = frames;
             }
             Err(_) => {
-                // No seek support: restart from the top and walk forward.
-                self.rewind()?;
-                landed = 0;
+                // No seek support: reopen and walk forward from the top of the file.
+                let path = self.path.clone();
+                let (rs, rl) = (self.region_start, self.region_len);
+                let mut fresh = Self::open_parts(&path)?;
+                fresh.region_start = rs;
+                fresh.region_len = rl;
+                *self = fresh;
+                landed = rs;
             }
         }
 
-        let remaining = target.saturating_sub(landed);
+        let remaining = abs.saturating_sub(landed);
         if remaining > 0 {
             let skipped = self.skip_frames(remaining)?;
             debug_assert_eq!(skipped, remaining, "short skip during seek");
         }
-        Ok(self.emitted)
+        Ok(self.pos - self.region_start)
     }
 
     /// Discard `n` decoded frames. Returns how many were actually consumed.

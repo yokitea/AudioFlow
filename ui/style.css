@@ -647,3 +647,14 @@ input[type="range"]::-moz-range-thumb {
   .tapebay { grid-template-columns: minmax(0, 1fr); }
   .bayplate { flex-direction: row; }
 }
+
+.cue {
+  font-size: 8px;
+  letter-spacing: 1px;
+  border: 1px solid #4a4239;
+  color: #9c9184;
+  padding: 0 3px;
+  margin-left: 5px;
+  border-radius: 2px;
+  vertical-align: 1px;
+}

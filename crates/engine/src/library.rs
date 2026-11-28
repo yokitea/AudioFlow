@@ -16,7 +16,7 @@ use lofty::tag::Tag;
 
 use crate::decoder;
 use crate::error::{EngineError, Result};
-use crate::model::{BitDepth, Codec, TrackInfo};
+use crate::model::{BitDepth, Codec, FrameRange, Hertz, TrackInfo};
 
 /// Extensions the engine can decode. Case-insensitive.
 pub const ACCEPTED: &[&str] = &[
@@ -40,6 +40,7 @@ pub fn inspect(path: &Path, index: u32) -> Result<TrackInfo> {
     // Geometry from the decoder: exact, and the same source the audio will come from.
     let src = decoder::inspect(path)?;
     let mut info = TrackInfo {
+        range: None,
         path: path.to_string_lossy().into_owned(),
         index,
         artist: String::new(),
@@ -224,6 +225,7 @@ pub struct Reel {
 pub fn album(dir: &Path) -> Result<Vec<Reel>> {
     let mut direct: Vec<PathBuf> = Vec::new();
     let mut subs: Vec<PathBuf> = Vec::new();
+    let mut sheets: Vec<PathBuf> = Vec::new();
     let rd =
         std::fs::read_dir(dir).map_err(|e| EngineError::Io(format!("{}: {e}", dir.display())))?;
     for e in rd.flatten() {
@@ -231,12 +233,27 @@ pub fn album(dir: &Path) -> Result<Vec<Reel>> {
         let is_dir = e.file_type().map(|t| t.is_dir()).unwrap_or(false);
         if is_dir {
             subs.push(p);
+        } else if ext_is(&p, "cue") {
+            sheets.push(p);
         } else if accepted(&p) {
             direct.push(p);
         }
     }
 
+    if !sheets.is_empty() {
+        sheets.sort();
+        match reel_from_cue(dir, &sheets[0]) {
+            // The sheet wins outright: the image file it points at must not also show up as a
+            // one-track album, which is the bug this branch exists to prevent.
+            Ok(reel) => return Ok(vec![reel]),
+            // A sheet we cannot honour is worth complaining about, but an empty shelf is worse than
+            // an approximate one, so fall through to the files.
+            Err(e) => log::warn!("{}: ignoring cue sheet: {e}", sheets[0].display()),
+        }
+    }
+
     if !direct.is_empty() {
+        direct.sort();
         let mut v = Vec::with_capacity(1);
         push_reel(dir, &mut direct, &mut v)?;
         return Ok(v);
@@ -247,19 +264,400 @@ pub fn album(dir: &Path) -> Result<Vec<Reel>> {
     let mut out: Vec<Reel> = Vec::new();
     for sub in subs {
         let mut files: Vec<PathBuf> = Vec::new();
+        let mut sub_sheets: Vec<PathBuf> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&sub) {
             for e in rd.flatten() {
                 let p = e.path();
-                if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) && accepted(&p) {
+                if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                if ext_is(&p, "cue") {
+                    sub_sheets.push(p);
+                } else if accepted(&p) {
                     files.push(p);
                 }
             }
         }
+        if let Some(sheet) = sub_sheets.first() {
+            match reel_from_cue(&sub, sheet) {
+                Ok(reel) => {
+                    out.push(reel);
+                    continue;
+                }
+                Err(e) => log::warn!("{}: ignoring cue sheet: {e}", sheet.display()),
+            }
+        }
         if !files.is_empty() {
+            files.sort();
             push_reel(&sub, &mut files, &mut out)?;
         }
     }
     Ok(out)
+}
+
+fn ext_is(path: &Path, want: &str) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case(want))
+        .unwrap_or(false)
+}
+
+/// One CUE FILE entry: an audio file plus the tracks that live in it.
+struct CueFile {
+    path: PathBuf,
+    frames: u64,
+    rate: Hertz,
+    channels: u16,
+    bits: BitDepth,
+    codec: Codec,
+    title: String,
+    performer: String,
+}
+
+/// One CUE TRACK entry.
+struct CueTrack {
+    number: u32,
+    file_ix: usize,
+    start: u64,
+    title: String,
+    performer: String,
+    isrc: String,
+}
+
+/// Turn a cue sheet into a reel.
+fn reel_from_cue(dir: &Path, sheet: &Path) -> Result<Reel> {
+    let bytes =
+        std::fs::read(sheet).map_err(|e| EngineError::Io(format!("{}: {e}", sheet.display())))?;
+    let text = decode_cue_text(&bytes);
+    let (meta, files, tracks) = parse_cue(&text, dir)?;
+
+    if tracks.is_empty() {
+        return Err(EngineError::Unsupported(format!(
+            "{}: cue sheet has no tracks",
+            sheet.display()
+        )));
+    }
+    let mut out_tracks: Vec<TrackInfo> = Vec::with_capacity(tracks.len());
+    for (i, t) in tracks.iter().enumerate() {
+        let f = &files[t.file_ix];
+        // A track runs to the next track in the same file, or to the end of that file.
+        let end = tracks[i + 1..]
+            .iter()
+            .find(|n| n.file_ix == t.file_ix)
+            .map(|n| n.start)
+            .unwrap_or(f.frames)
+            .min(f.frames);
+        if end <= t.start {
+            return Err(EngineError::Unsupported(format!(
+                "{}: track {:02} has an empty or reversed range",
+                sheet.display(),
+                t.number
+            )));
+        }
+        let range = FrameRange {
+            start: t.start,
+            end,
+        };
+        let ti = TrackInfo {
+            path: f.path.to_string_lossy().into_owned(),
+            index: i as u32,
+            title: if t.title.is_empty() {
+                f.title.clone()
+            } else {
+                t.title.clone()
+            },
+            artist: first_non_empty([&t.performer, &f.performer, &meta.performer]),
+            album: if meta.title.is_empty() {
+                dir_name(dir)
+            } else {
+                meta.title.clone()
+            },
+            album_artist: first_non_empty([&meta.performer, &f.performer]),
+            track_no: Some(t.number),
+            track_total: Some(tracks.len() as u32),
+            disc_no: None,
+            year: meta.year,
+            genre: meta.genre.clone(),
+            codec: f.codec,
+            bit_depth: f.bits,
+            sample_rate: f.rate,
+            channels: f.channels,
+            duration_frames: range.len(),
+            duration_secs: range.len() as f64 / f.rate.max(1) as f64,
+            encoder_delay: 0,
+            encoder_padding: 0,
+            frame_count_exact: true,
+            range: Some(range),
+        };
+        out_tracks.push(ti);
+    }
+
+    let folder_name = dir_name(dir);
+    let album = if meta.title.is_empty() {
+        folder_name
+    } else {
+        meta.title.clone()
+    };
+    let duration_secs: f64 = out_tracks.iter().map(|t| t.duration_secs).sum();
+    let (sample_rate, bits, codec, artist, genre) = match out_tracks.first() {
+        Some(t) => (
+            t.sample_rate,
+            t.bit_depth.label().to_string(),
+            t.codec.label().to_string(),
+            t.artist.clone(),
+            t.genre.clone(),
+        ),
+        None => (
+            0,
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ),
+    };
+    Ok(Reel {
+        album,
+        artist: if meta.performer.is_empty() {
+            artist
+        } else {
+            meta.performer.clone()
+        },
+        year: meta.year,
+        genre: if meta.genre.is_empty() {
+            genre
+        } else {
+            meta.genre.clone()
+        },
+        dir: dir.to_string_lossy().into_owned(),
+        // True by construction: one image per file, boundaries that tile it, frame counts from the
+        // container. There is no join to be nervous about.
+        continuous: true,
+        tracks: out_tracks,
+        duration_secs,
+        sample_rate,
+        bits,
+        codec,
+    })
+}
+
+fn first_non_empty<'a, I: IntoIterator<Item = &'a String>>(vals: I) -> String {
+    vals.into_iter()
+        .find(|s| !s.is_empty())
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn dir_name(dir: &Path) -> String {
+    dir.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.to_string_lossy().into_owned())
+}
+
+/// CUE sheets predate UTF-8 and are often cp1252/Latin-1. UTF-8 first keeps the common case exact;
+/// the fallback maps the high bytes through Latin-1, which is what an accented title in a rip from
+/// 2004 actually is, instead of turning it into U+FFFD.
+fn decode_cue_text(bytes: &[u8]) -> String {
+    let body = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    if let Ok(s) = std::str::from_utf8(body) {
+        return s.to_string();
+    }
+    body.iter()
+        .map(|&b| {
+            if b < 0x80 {
+                b as char
+            } else if b < 0xA0 {
+                // Latin-1 control block; cp1252 has printables here, of which the common few matter
+                match b {
+                    0x80 => '\u{20AC}',
+                    0x85 => '\u{2026}',
+                    0x91 => '\u{2018}',
+                    0x92 => '\u{2019}',
+                    0x93 => '\u{201C}',
+                    0x94 => '\u{201D}',
+                    0x96 => '\u{2013}',
+                    0x97 => '\u{2014}',
+                    _ => '\u{FFFD}',
+                }
+            } else {
+                b as char
+            }
+        })
+        .collect()
+}
+
+struct CueMeta {
+    title: String,
+    performer: String,
+    genre: String,
+    year: Option<u32>,
+}
+
+/// Parse the lines we care about. Unknown keywords are ignored rather than fatal: sheets from
+/// EAC, dBpoweramp, XLD and CUEWriter differ in their REM bookkeeping, and none of it changes what
+/// plays.
+fn parse_cue(text: &str, dir: &Path) -> Result<(CueMeta, Vec<CueFile>, Vec<CueTrack>)> {
+    let mut meta = CueMeta {
+        title: String::new(),
+        performer: String::new(),
+        genre: String::new(),
+        year: None,
+    };
+    let mut files: Vec<CueFile> = Vec::new();
+    let mut tracks: Vec<CueTrack> = Vec::new();
+    let mut cur_file: Option<usize> = None;
+    let mut cur_track: Option<usize> = None;
+    // INDEX times are relative to the start of their FILE entry.
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut it = split_tokens(line);
+        let key = it.next().unwrap_or("").to_ascii_uppercase();
+        match key.as_str() {
+            "FILE" => {
+                let name = it.next().unwrap_or_default();
+                let path = dir.join(name);
+                let info = decoder::inspect(&path).map_err(|e| {
+                    EngineError::Unsupported(format!("{} referenced by cue: {e}", path.display()))
+                })?;
+                cur_file = Some(files.len());
+                cur_track = None;
+                files.push(CueFile {
+                    path,
+                    frames: info.frames,
+                    rate: info.sample_rate,
+                    channels: info.channels as u16,
+                    bits: info.bit_depth,
+                    codec: info.codec,
+                    title: String::new(),
+                    performer: String::new(),
+                });
+            }
+            "TRACK" => {
+                let num = it
+                    .next()
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .unwrap_or(tracks.len() as u32 + 1);
+                cur_track = Some(tracks.len());
+                tracks.push(CueTrack {
+                    number: num,
+                    file_ix: cur_file.unwrap_or(0),
+                    start: 0,
+                    title: String::new(),
+                    performer: String::new(),
+                    isrc: String::new(),
+                });
+            }
+            "INDEX" => {
+                let n = it.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(1);
+                let at = it.next().and_then(parse_cue_time).unwrap_or_default();
+                let Some(ti) = cur_track else { continue };
+                let t = &mut tracks[ti];
+                // INDEX 01 is the start of audible audio; INDEX 00 is a hidden pregap, used only
+                // when the track has no INDEX 01.
+                if n == 1 || (n == 0 && t.start == 0 && at != 0) {
+                    t.start = at;
+                }
+            }
+            "TITLE" => {
+                let v = unquote(it.next().unwrap_or_default());
+                match (cur_file, cur_track) {
+                    (_, Some(ti)) => tracks[ti].title = v,
+                    (Some(fi), None) => files[fi].title = v,
+                    (None, None) => meta.title = v,
+                }
+            }
+            "PERFORMER" => {
+                let v = unquote(it.next().unwrap_or_default());
+                match (cur_file, cur_track) {
+                    (_, Some(ti)) => tracks[ti].performer = v,
+                    (Some(fi), None) => files[fi].performer = v,
+                    (None, None) => meta.performer = v,
+                }
+            }
+            "REM" | "COMMENT" => {
+                let what = it.next().unwrap_or_default().to_ascii_uppercase();
+                let v = it.next().unwrap_or_default();
+                match what.as_str() {
+                    "DATE" | "YEAR" => {
+                        meta.year = v.trim().chars().take(4).collect::<String>().parse().ok()
+                    }
+                    "GENRE" => meta.genre = unquote(v),
+                    "ISRC" => {
+                        if let Some(ti) = cur_track {
+                            tracks[ti].isrc = unquote(v);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    if files.is_empty() {
+        return Err(EngineError::Unsupported(
+            "cue sheet references no files".into(),
+        ));
+    }
+    // Tracks in a MULTI-file sheet have no FILE between them; file_ix follows the last FILE seen,
+    // which the loop already does. Drop tracks that would start past their file's end.
+    tracks.retain(|t| t.start < files[t.file_ix].frames);
+    // A single-file sheet lists tracks in order; a multi-file one may interleave. Sort by
+    // (file, start) so playback follows the disc, not the sheet's bookkeeping.
+    tracks.sort_by_key(|t| (t.file_ix, t.start));
+    Ok((meta, files, tracks))
+}
+
+/// `MM:SS:FF` -> frames.
+fn parse_cue_time(t: &str) -> Option<u64> {
+    let mut p = t.trim().split(':');
+    let mm: u64 = p.next()?.parse().ok()?;
+    let ss: u64 = p.next()?.parse().ok()?;
+    let ff: u64 = p.next()?.parse().ok()?;
+    if ss >= 60 || ff >= CUE_FRAMES_PER_SECOND {
+        return None;
+    }
+    Some((mm * 60 + ss) * CUE_FRAMES_PER_SECOND + ff)
+}
+
+/// Split on whitespace outside double quotes, keeping quoted text as one token.
+fn split_tokens(line: &str) -> impl Iterator<Item = &str> {
+    let mut tokens: Vec<&str> = Vec::new();
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        if bytes[i] == b'"' {
+            // quoted: everything to the closing quote is one token, spaces included — this is why
+            // TITLE "Breathe in the Air" must not arrive as four tokens
+            i += 1;
+            let start = i;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            tokens.push(&line[start..i]);
+            if i < bytes.len() {
+                i += 1; // closing quote
+            }
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'"' {
+            i += 1;
+        }
+        tokens.push(&line[start..i]);
+    }
+    tokens.into_iter()
+}
+
+fn unquote(s: &str) -> String {
+    s.trim().trim_matches('"').to_string()
 }
 
 /// True for folder names that label a disc rather than an album: `CD 1`, `cd2`, `Disc 3`,
@@ -277,6 +675,9 @@ fn looks_like_disc(name: &str) -> bool {
     // must be short: "CD 5" yes, "CD ROM TOOLS" no
     n.len() <= 12
 }
+
+/// Frames per second in a CUE sheet's clock (CD-DA: 75 sectors per second).
+const CUE_FRAMES_PER_SECOND: u64 = 75;
 
 /// Read a folder's audio files into one ordered reel.
 fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<()> {

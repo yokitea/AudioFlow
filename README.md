@@ -57,6 +57,9 @@ AUDIOFLOW_LIBRARY=/path/to/an/album ./scripts/dev.sh
 ./scripts/build.sh                    # release build (+ bundle if tauri-cli is installed)
 ```
 
+The deck also opens in a plain browser: `ui/index.html` with no Tauri host runs its demo mode
+(`?demo=1` forces it), which is how the layout gets checked at 1024×600 without an engine or a DAC.
+
 ## Cue sheets
 
 If the folder has a `.cue`, the sheet decides what the album is — it is not treated as one more
@@ -242,6 +245,12 @@ passthrough path for exactly that reason.
 **Meters are published through atomics.** The audio callback writes; the UI polls. Nothing in the
 metering path allocates, locks, or can block a 256-sample deadline.
 
+**The meters are the last thing to give up space.** The rack is locked to the window height, so the
+old 1080 px breakpoint — which moved the shelf under the deck — did not narrow the layout, it made
+the deck shorter. The meter row was the one child with no `min-height`, so it collapsed to zero and
+the dials vanished while the tape bay overflowed into the signal-path strip. Height is now spent in
+a stated order: tape bay, padding, keys, page scroll; the dials keep their size.
+
 ## Known limits
 
 - No playlists, shuffle, or crossfade. Gapless *within* an album is implemented; a crossfade between
@@ -258,6 +267,9 @@ metering path allocates, locks, or can block a 256-sample deadline.
 - The bundle step needs `cargo install tauri-cli`; without it `scripts/build.sh` still produces a
   runnable binary.
 - Cross-compiling is not set up: build on each OS (CI does exactly that, three platforms per push).
+- The smallest window is 880×600 (`minWidth`/`minHeight` in `tauri.conf.json`). Between 900 and
+  1150 px wide the shelf narrows to 340 px; below 900 it moves under the deck. The meter row never
+  shrinks, so a window shorter than the deck scrolls rather than hiding the dials.
 
 ## License
 

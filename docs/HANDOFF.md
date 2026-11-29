@@ -200,6 +200,18 @@ Titik sentuh yang biasanya cukup satu-dua file:
 - **Tray / global hotkey / mini player** → `crates/app/src/main.rs` (Tauri plugin) dan command baru;
   jangan lupa `Req` di `engine_thread.rs` kalau perlu menyentuh player.
 
+### Usulan audit 30 Nov 2026 (diurutkan value / risiko)
+
+| Fitur | Sentuhan | Catatan |
+| --- | --- | --- |
+| **Resume playback** (simpan album+track+frame) | `Prefs` di `main.rs`, `current_position()` + `seek_track()` di `player.rs` | Paling murah & kerasa tiap hari. Jebakan: path album bisa hilang setelah rescan → fallback ke reel pertama. |
+| **Tombol "Salin diagnostik"** | command baru di `main.rs`, tombol di panel kanan | Nyalin snapshot (`cb_hist`, `io_hist`, clock, facts) + ekor log. Berguna kalau ada laporan "putus-putus". |
+| **Shortcut keyboard + media key** | `keydown` di `deck.js`, opsi Tauri global shortcut | Space play/pause, ←/→ next/prev, ↑/↓ volume. Aman, nggak nyentuh audio path. |
+| **Sleep timer** | `player.rs` + UI | 15/30/60 menit → `stop()` (opsional quit). Kecil. |
+| **Album art** | `library.rs`, `index.html`, `deck.js` | Baca cover dari tag/folder. Dampak visual gede, tapi menyentuh scanner & layout. |
+| **Verifikasi bit-perfect sekali klik** | pakai ulang logika test `flac_library` (MD5 vs STREAMINFO) | Unik buat deck audiophile; hasilnya ditampilkan, bukan cuma janji lampu. |
+| **Shuffle / repeat / queue manual** | `player.rs` + `deck.js` | **Paling hati-hati**: `starts[]` dan posisi dihitung dari urutan reel, queue harus kelihatan feeder. |
+
 ## Rilis
 
 ```bash

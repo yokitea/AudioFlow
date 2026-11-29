@@ -377,24 +377,23 @@ fn reel_from_cue(dir: &Path, sheet: &Path) -> Result<Reel> {
     let mut out_tracks: Vec<TrackInfo> = Vec::with_capacity(tracks.len());
     for (i, t) in tracks.iter().enumerate() {
         let f = &files[t.file_ix];
+        // The sheet counts sectors; the decoder seeks in sample frames at the file's own rate.
+        let start = sectors_to_frames(t.start, f.rate);
         // A track runs to the next track in the same file, or to the end of that file.
         let end = tracks[i + 1..]
             .iter()
             .find(|n| n.file_ix == t.file_ix)
-            .map(|n| n.start)
+            .map(|n| sectors_to_frames(n.start, f.rate))
             .unwrap_or(f.frames)
             .min(f.frames);
-        if end <= t.start {
+        if end <= start {
             return Err(EngineError::Unsupported(format!(
                 "{}: track {:02} has an empty or reversed range",
                 sheet.display(),
                 t.number
             )));
         }
-        let range = FrameRange {
-            start: t.start,
-            end,
-        };
+        let range = FrameRange { start, end };
         let ti = TrackInfo {
             path: f.path.to_string_lossy().into_owned(),
             index: i as u32,
@@ -544,6 +543,10 @@ fn parse_cue(text: &str, dir: &Path) -> Result<(CueMeta, Vec<CueFile>, Vec<CueTr
     let mut tracks: Vec<CueTrack> = Vec::new();
     let mut cur_file: Option<usize> = None;
     let mut cur_track: Option<usize> = None;
+    // The last track declared but not yet given an INDEX 01. EAC writes one-file-per-track
+    // sheets as TRACK / INDEX 00 / FILE / INDEX 01, so the file switch clears `cur_track` before
+    // the line that actually says where the track starts.
+    let mut pending: Option<usize> = None;
     // INDEX times are relative to the start of their FILE entry.
     for raw in text.lines() {
         let line = raw.trim();
@@ -578,6 +581,7 @@ fn parse_cue(text: &str, dir: &Path) -> Result<(CueMeta, Vec<CueFile>, Vec<CueTr
                     .and_then(|n| n.parse::<u32>().ok())
                     .unwrap_or(tracks.len() as u32 + 1);
                 cur_track = Some(tracks.len());
+                pending = cur_track;
                 tracks.push(CueTrack {
                     number: num,
                     file_ix: cur_file.unwrap_or(0),
@@ -590,11 +594,27 @@ fn parse_cue(text: &str, dir: &Path) -> Result<(CueMeta, Vec<CueFile>, Vec<CueTr
             "INDEX" => {
                 let n = it.next().and_then(|x| x.parse::<u32>().ok()).unwrap_or(1);
                 let at = it.next().and_then(parse_cue_time).unwrap_or_default();
-                let Some(ti) = cur_track else { continue };
+                // After a FILE line `cur_track` is empty on purpose (TITLE/PERFORMER that follow
+                // belong to the file), so an INDEX 01 arriving there still belongs to the track
+                // that was declared before it.
+                let Some(ti) = cur_track.or(pending) else {
+                    continue;
+                };
                 let t = &mut tracks[ti];
                 // INDEX 01 is the start of audible audio; INDEX 00 is a hidden pregap, used only
                 // when the track has no INDEX 01.
-                if n == 1 || (n == 0 && t.start == 0 && at != 0) {
+                if n == 1 {
+                    // The file a track's audio lives in is the one in force when its INDEX 01 is
+                    // read, not the one in force at its TRACK line. EAC writes one-file-per-track
+                    // sheets as TRACK / INDEX 00 (end of the previous file) / FILE / INDEX 01, so
+                    // the TRACK line is one file too early and every range lands in the wrong
+                    // place.
+                    if let Some(fi) = cur_file {
+                        t.file_ix = fi;
+                    }
+                    t.start = at;
+                    pending = None;
+                } else if n == 0 && t.start == 0 && at != 0 {
                     t.start = at;
                 }
             }
@@ -640,23 +660,26 @@ fn parse_cue(text: &str, dir: &Path) -> Result<(CueMeta, Vec<CueFile>, Vec<CueTr
     }
     // Tracks in a MULTI-file sheet have no FILE between them; file_ix follows the last FILE seen,
     // which the loop already does. Drop tracks that would start past their file's end.
-    tracks.retain(|t| t.start < files[t.file_ix].frames);
+    tracks.retain(|t| {
+        let f = &files[t.file_ix];
+        sectors_to_frames(t.start, f.rate) < f.frames
+    });
     // A single-file sheet lists tracks in order; a multi-file one may interleave. Sort by
     // (file, start) so playback follows the disc, not the sheet's bookkeeping.
     tracks.sort_by_key(|t| (t.file_ix, t.start));
     Ok((meta, files, tracks))
 }
 
-/// `MM:SS:FF` -> frames.
+/// `MM:SS:FF` -> sectors (75 per second), the unit a CUE sheet actually counts in.
 fn parse_cue_time(t: &str) -> Option<u64> {
     let mut p = t.trim().split(':');
     let mm: u64 = p.next()?.parse().ok()?;
     let ss: u64 = p.next()?.parse().ok()?;
     let ff: u64 = p.next()?.parse().ok()?;
-    if ss >= 60 || ff >= CUE_FRAMES_PER_SECOND {
+    if ss >= 60 || ff >= CUE_SECTORS_PER_SECOND {
         return None;
     }
-    Some((mm * 60 + ss) * CUE_FRAMES_PER_SECOND + ff)
+    Some((mm * 60 + ss) * CUE_SECTORS_PER_SECOND + ff)
 }
 
 /// Split on whitespace outside double quotes, keeping quoted text as one token.
@@ -742,8 +765,20 @@ fn looks_like_disc(name: &str) -> bool {
     n.len() <= 12
 }
 
-/// Frames per second in a CUE sheet's clock (CD-DA: 75 sectors per second).
-const CUE_FRAMES_PER_SECOND: u64 = 75;
+/// The unit a CUE sheet's clock is written in: CD-DA sectors, 75 per second. Not audio frames —
+/// a sheet's `INDEX 01 03:59:07` is 3 min 59 s and 7 sectors, which is 17932 sectors and 10 543
+/// samples at 44.1 kHz. Reading the sector count as a sample count is how every track of an image
+/// ends up with a range that is a fraction of a second long except the last, which swallows the
+/// rest of the file.
+const CUE_SECTORS_PER_SECOND: u64 = 75;
+
+/// CUE sectors -> sample frames at the rate the referenced file is stored at. 44.1 and 48 kHz
+/// divide by 75 exactly (588 and 640 samples per sector); other rates round to the nearest frame,
+/// because a sector is a time, not a sample count.
+fn sectors_to_frames(sectors: u64, rate: Hertz) -> u64 {
+    let rate = rate.max(1) as u64;
+    (sectors * rate + CUE_SECTORS_PER_SECOND / 2) / CUE_SECTORS_PER_SECOND
+}
 
 /// Read a folder's audio files into one ordered reel.
 fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<()> {

@@ -12,6 +12,7 @@ use std::path::Path;
 
 use audioflow_engine::decoder::FileStream;
 use audioflow_engine::library::album;
+use audioflow_engine::model::FrameRange;
 
 fn dir(name: &str) -> std::path::PathBuf {
     let p = std::env::temp_dir().join(format!("audioflow-cue-{name}"));
@@ -79,9 +80,9 @@ fn read_all(t: &audioflow_engine::model::TrackInfo) -> Vec<i32> {
 fn one_image_plus_cue_becomes_one_reel_of_exact_ranges() {
     let d = dir("single");
     let rate = 44100u32;
-    let frames = 30_000usize;
+    let frames = 88_200usize; // two seconds, so the cue's timestamps fit inside it
     wav_unique(&d.join("image.wav"), frames, rate);
-    // CUE times are mm:ss:ff at 75 frames per second.
+    // CUE times are mm:ss:ff at 75 sectors per second, not sample frames.
     write(
         &d.join("album.cue"),
         r#"REM DATE 1973
@@ -97,7 +98,7 @@ FILE "image.wav" WAVE
     INDEX 01 00:01:00
   TRACK 03 AUDIO
     TITLE "On the Run"
-    INDEX 01 01:30:00
+    INDEX 01 00:01:37
 "#,
     );
 
@@ -114,8 +115,10 @@ FILE "image.wav" WAVE
     assert!(r.continuous, "a single image is continuous by construction");
     assert_eq!(r.tracks.len(), 3);
 
-    let t2 = 75; // 00:01:00
-    let t3 = 90 * 75; // 01:30:00
+    // 00:01:00 is one second: 75 sectors at 44.1 kHz is 588 samples each -> 44 100 frames.
+    let t2 = 44_100u64;
+    // 00:01:37 is 1 s 37 sectors = 112 sectors -> 65 856 frames.
+    let t3 = 65_856u64;
     assert_eq!(r.tracks[0].range.unwrap().start, 0);
     assert_eq!(r.tracks[1].range.unwrap().start, t2);
     assert_eq!(r.tracks[2].range.unwrap().start, t3);
@@ -218,7 +221,7 @@ FILE "does-not-exist.wav" WAVE
 #[test]
 fn hidden_track_pregap_is_used_when_there_is_no_index_01() {
     let d = dir("pregap");
-    wav_unique(&d.join("image.wav"), 20_000, 44100);
+    wav_unique(&d.join("image.wav"), 88_200, 44100);
     write(
         &d.join("album.cue"),
         r#"FILE "image.wav" WAVE
@@ -234,51 +237,42 @@ fn hidden_track_pregap_is_used_when_there_is_no_index_01() {
     let reels = album(&d).unwrap();
     assert_eq!(reels[0].tracks.len(), 2);
     // INDEX 01 exists, so it wins: the pregap is not part of the audible track
-    assert_eq!(reels[0].tracks[0].range.unwrap().start, 10);
-    assert_eq!(reels[0].tracks[1].range.unwrap().start, 75);
+    assert_eq!(reels[0].tracks[0].range.unwrap().start, 10 * 588);
+    assert_eq!(reels[0].tracks[1].range.unwrap().start, 44_100);
 }
 
 #[test]
 fn cue_time_arithmetic_is_cd_sectors() {
     let d = dir("time");
-    wav_unique(&d.join("image.wav"), 60_000, 44100);
+    wav_unique(&d.join("image.wav"), 132_300, 44100);
     write(
         &d.join("a.cue"),
         r#"FILE "image.wav" WAVE
   TRACK 01 AUDIO
     INDEX 01 00:00:00
   TRACK 02 AUDIO
-    INDEX 01 00:01:00
+    INDEX 01 00:00:15
   TRACK 03 AUDIO
-    INDEX 01 00:01:74
+    INDEX 01 00:00:74
   TRACK 04 AUDIO
-    INDEX 01 01:00:00
+    INDEX 01 00:01:74
 "#,
     );
     let r = &album(&d).unwrap()[0];
     assert_eq!(r.tracks.len(), 4);
-    assert_eq!(
-        r.tracks[1].range.unwrap().start,
-        75,
-        "one second = 75 frames"
-    );
-    assert_eq!(
-        r.tracks[2].range.unwrap().start,
-        149,
-        "one second plus 74 frames"
-    );
-    assert_eq!(
-        r.tracks[3].range.unwrap().start,
-        4_500,
-        "one minute = 4500 frames"
-    );
-    assert_eq!(r.tracks[3].range.unwrap().end, 60_000);
+    // 15 sectors at 44.1 kHz: 15 * 588 = 8 820 samples.
+    assert_eq!(r.tracks[1].range.unwrap().start, 8_820);
+    // 74 sectors: 74 * 588 = 43 512.
+    assert_eq!(r.tracks[2].range.unwrap().start, 43_512);
+    // 1 s 74 sectors = 149 sectors: 149 * 588 = 87 612.
+    assert_eq!(r.tracks[3].range.unwrap().start, 87_612);
+    assert_eq!(r.tracks[3].range.unwrap().end, 132_300);
 }
 
 #[test]
 fn a_garbage_index_does_not_lose_the_album() {
     let d = dir("garbage");
-    wav_unique(&d.join("image.wav"), 12_000, 44100);
+    wav_unique(&d.join("image.wav"), 44_100, 44100);
     write(
         &d.join("a.cue"),
         r#"FILE "image.wav" WAVE
@@ -292,5 +286,68 @@ fn a_garbage_index_does_not_lose_the_album() {
     assert_eq!(reels.len(), 1);
     // the unreadable stamp becomes the start of the file rather than dropping the track
     assert_eq!(reels[0].tracks[0].range.unwrap().start, 0);
-    assert_eq!(reels[0].tracks[1].range.unwrap().start, 30);
+    assert_eq!(reels[0].tracks[1].range.unwrap().start, 30 * 588);
+}
+
+#[test]
+fn cue_offsets_convert_at_the_files_own_rate() {
+    let d = dir("rate");
+    // 48 kHz has 640 samples per CD sector, not 588: the sheet is a time, the decoder wants frames.
+    wav_unique(&d.join("image.wav"), 96_000, 48_000);
+    write(
+        &d.join("a.cue"),
+        r#"FILE "image.wav" WAVE
+  TRACK 01 AUDIO
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    INDEX 01 00:00:30
+"#,
+    );
+    let r = &album(&d).unwrap()[0];
+    assert_eq!(r.tracks[1].range.unwrap().start, 30 * 640);
+    assert_eq!(r.tracks[1].duration_frames, 96_000 - 30 * 640);
+}
+
+#[test]
+fn a_file_line_after_a_track_puts_that_track_in_the_new_file() {
+    let d = dir("eac-split");
+    wav_unique(&d.join("01 one.wav"), 8_000, 44100);
+    wav_unique(&d.join("02 two.wav"), 9_000, 44100);
+    // EAC's one-file-per-track layout: the FILE switch sits between a track's pregap and its
+    // INDEX 01, so the INDEX has to re-point the track at the file it really lives in.
+    write(
+        &d.join("album.cue"),
+        r#"PERFORMER "Toto"
+FILE "01 one.wav" WAVE
+  TRACK 01 AUDIO
+    TITLE "One"
+    INDEX 01 00:00:00
+  TRACK 02 AUDIO
+    TITLE "Two"
+    INDEX 00 00:00:10
+FILE "02 two.wav" WAVE
+    INDEX 01 00:00:00
+"#,
+    );
+    let reels = album(&d).unwrap();
+    assert_eq!(reels.len(), 1);
+    let r = &reels[0];
+    assert_eq!(r.tracks.len(), 2);
+    assert_eq!(r.tracks[0].title, "One");
+    assert_eq!(
+        r.tracks[0].range.unwrap(),
+        FrameRange {
+            start: 0,
+            end: 8_000
+        }
+    );
+    assert_eq!(r.tracks[1].title, "Two");
+    assert_eq!(
+        r.tracks[1].range.unwrap(),
+        FrameRange {
+            start: 0,
+            end: 9_000
+        },
+        "the pregap in the first file is not part of the second track"
+    );
 }

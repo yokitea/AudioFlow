@@ -205,6 +205,13 @@ pub struct DeckState {
     pub device_clock_hz: Hertz,
     /// Ring depth at the last callback, in device frames.
     pub ring_fill_frames: u32,
+    /// Callbacks that arrived late against their own period: the OS stopped scheduling the audio
+    /// thread. Distinct from `underrun_frames`, which counts silence the stream itself wrote.
+    pub cb_late: u32,
+    pub cb_late_max_us: u64,
+    /// File reads that outlasted the ring, i.e. storage that stalled and was heard as silence.
+    pub read_slow: u32,
+    pub read_slow_max_us: u64,
 }
 
 /// Facts about which processing stages the signal actually passed through. This is what

@@ -1,4 +1,12 @@
-//! The gapless stream: reel → decode → channel adapt → [resample] → [trim] → limit → ring.
+//! The gapless stream: reel → decode → channel adapt → [resample] → [trim] → limit → read-ahead → ring.
+//!
+//! The read-ahead is not decoration. The ring is sized in the device's clock (a quarter second by
+//! default), which is plenty of slack for a late thread and none whatsoever for a slow disc: the
+//! drives this app reads from answer in tens of microseconds almost always and then stall for
+//! 300–600 ms when a head re-seeks or the NTFS driver flushes. With the ring as the only buffer,
+//! every one of those stalls is a hole in the music. So the feeder decodes seconds ahead into RAM
+//! and hands frames to the ring only as the device takes them; a stalled read then costs nothing,
+//! because what the listener hears was decoded a while ago.
 //!
 //! Gapless is structural, not a trick played at the boundary. One producer thread walks the reel
 //! and writes into a single continuous ring buffer; when a file runs out it opens the next file and
@@ -36,6 +44,13 @@ use crate::resampler::Resampler;
 /// Frames pulled from the decoder per iteration: ~23 ms at 44.1 kHz, comfortably larger than the
 /// limiter's look-ahead so every gain schedule is computed from real future samples.
 pub const BLOCK_FRAMES: usize = 1024;
+
+/// How much decoded audio the feeder keeps ready ahead of the ring, in milliseconds.
+///
+/// Twelve seconds at 44.1 kHz stereo is 4 MB of RAM, and it is the difference between a disc that
+/// occasionally takes half a second to answer and a disc that is audible. It also covers the joins:
+/// opening the next file costs one cold read, which is exactly where the stalls cluster.
+pub const AHEAD_MS: u64 = 12_000;
 
 /// Commands from the UI thread to the feeder.
 #[derive(Clone, Debug)]
@@ -79,6 +94,22 @@ pub struct FeedStatus {
     /// Frames available in the ring the last time the callback asked, so the deck can show whether
     /// the feeder is keeping ahead of the DAC instead of just keeping up.
     pub ring_fill_frames: AtomicU32,
+    /// Lateness of the hardware callback past its own period.
+    ///
+    /// A ring cannot absorb a stall in the one thread that empties it, and a callback that never
+    /// ran cannot count the silence it did not write — so a stream the OS stops scheduling looks
+    /// perfectly healthy in every other counter. This one times the callbacks themselves.
+    pub cb_late: AtomicU32,
+    pub cb_late_max_us: AtomicU64,
+    /// Decoded frames waiting in the read-ahead, i.e. how long a storage stall can last before the
+    /// listener hears it. The ring alone answers "how much slack does the scheduler have"; this
+    /// answers "how much slack does the disc have", and it is the second number that matters on a
+    /// drive that sometimes takes half a second to answer.
+    pub ahead_frames: AtomicU64,
+    /// File IO that outlasted the ring. Storage is the one stall the ring cannot ride out at 250 ms
+    /// of buffer, and a slow read is otherwise indistinguishable from "the DAC glitched".
+    pub read_slow: AtomicU32,
+    pub read_slow_max_us: AtomicU64,
     pub starts: parking_lot::Mutex<Vec<u64>>,
     pub facts: parking_lot::Mutex<PipelineFacts>,
     pub error: parking_lot::Mutex<Option<String>>,
@@ -103,6 +134,11 @@ impl FeedStatus {
             underrun_frames: AtomicU64::new(0),
             rewarm: AtomicBool::new(false),
             ring_fill_frames: AtomicU32::new(0),
+            cb_late: AtomicU32::new(0),
+            cb_late_max_us: AtomicU64::new(0),
+            ahead_frames: AtomicU64::new(0),
+            read_slow: AtomicU32::new(0),
+            read_slow_max_us: AtomicU64::new(0),
             starts: parking_lot::Mutex::new(vec![0]),
             facts: parking_lot::Mutex::new(PipelineFacts::default()),
             error: parking_lot::Mutex::new(None),
@@ -212,13 +248,11 @@ pub fn run(mut f: Feeder) {
         .store(f.device_channels as u32, Ordering::Relaxed);
 
     let ch = f.device_channels as usize;
-    let cap = f.ring_capacity_samples.max(4096);
     // The ring is addressed in samples but everything above it counts frames. Comparing one against
     // the other (as an earlier draft did) made the throttle fire at twice the fill it meant on a
     // stereo device, so the writer was already past full by the time it paused — and every block
     // that did not fit was silently dropped. Music with holes punched in it sounds sped up and
     // shredded, while every counter in the deck still reads exactly right.
-    let cap_frames = cap / ch.max(1);
 
     let mut current: Option<Source> = None;
     let mut cur_rate: Hertz = f.device_rate;
@@ -233,12 +267,18 @@ pub fn run(mut f: Feeder) {
     limiter.set_ceiling_db(f.config.ceiling_dbtp);
     limiter.set_lookahead_ms(f.config.lookahead_ms);
     let mut resampler: Option<Resampler> = None;
-    // Frames produced but not yet accepted by the ring. Nothing is ever discarded for lack of room:
-    // the tail waits here until the device has taken what came before it.
-    let mut pending: Vec<f32> = Vec::new();
+    // The read-ahead: decoded frames waiting for room in the ring. `head` is how many samples at the
+    // front have already been handed over. Nothing is ever discarded for lack of room — the tail
+    // waits here until the device has taken what came before it, which is the whole point.
+    let mut queue: Vec<f32> = Vec::new();
+    let mut head: usize = 0;
+    let ahead_frames = (f.device_rate as u64 * AHEAD_MS / 1000).max(BLOCK_FRAMES as u64 * 4);
 
     let mut seq: u64 = status.seq_written.load(Ordering::Relaxed);
-    let mut album: u64 = status.pos.load(Ordering::Relaxed);
+    // Where the decoder is, in output frames: everything appended to the read-ahead. Track
+    // boundaries are recorded here, because that is where the boundary actually is — a table built
+    // from what has reached the ring would place each start twelve seconds too early.
+    let mut decoded: u64 = status.pos.load(Ordering::Relaxed);
     let mut fails = 0usize;
     // A command that arrives while the feeder is busy draining the guard tail (end of reel)
     // cannot be handled there without dropping it; park it and pick it up at the top of the loop.
@@ -307,10 +347,11 @@ pub fn run(mut f: Feeder) {
                     // Discard everything the ring still holds from the old position, then resume
                     // counting album position from the target. A block the ring refused belongs
                     // to the old position too, so it must not be written after the seek.
-                    pending.clear();
+                    queue.clear();
+                    head = 0;
                     status.barrier.store(seq, Ordering::Relaxed);
                     status.rewarm.store(true, Ordering::Relaxed);
-                    album = target;
+                    decoded = target;
                     status.pos.store(target, Ordering::Relaxed);
                     status.starts.lock().record(track, target);
                     fails = 0;
@@ -326,23 +367,21 @@ pub fn run(mut f: Feeder) {
             continue;
         }
 
-        // Anything the ring refused last time goes in before another block is read. Reading while
-        // a tail was still owed used to throw the freshly processed block away: the producer runs
-        // far ahead of the DAC, so the ring is nearly always full, and almost every block after
-        // the first partial write was dropped. A 20 s track was decoded end to end in three
-        // seconds and the deck played a shredded handful of fragments from the start.
-        if !pending.is_empty() {
-            let n = write_ring(&mut f.producer, &pending, ch);
+        // ---------- hand-over -------------------------------------------------------
+        // Decoded audio leaves the read-ahead only as fast as the device takes it. Whatever does not
+        // fit stays queued, which is what makes this a buffer rather than a burst: a stalled read
+        // downstream of here costs the listener nothing, because seconds of material are already
+        // sitting in RAM. Reading while a tail was still owed used to throw the freshly processed
+        // block away — the producer runs far ahead of the DAC, so almost every block after a partial
+        // write was dropped and a 20 s track came out shredded.
+        if head < queue.len() {
+            let n = write_ring(&mut f.producer, &queue[head..], ch);
             if n > 0 {
-                pending.drain(..n * ch);
+                head += n * ch;
                 seq += n as u64;
-                album += n as u64;
                 status.seq_written.store(seq, Ordering::Relaxed);
             }
-            if !pending.is_empty() {
-                std::thread::sleep(std::time::Duration::from_micros(300));
-                continue;
-            }
+            head = compact(&mut queue, head);
         }
 
         // ---------- source ----------------------------------------------------------
@@ -355,13 +394,22 @@ pub fn run(mut f: Feeder) {
                 continue;
             }
             let ti = f.reel[track_ix].clone();
-            match Source::open(&ti) {
+            let t_open = std::time::Instant::now();
+            let opened = Source::open(&ti);
+            note_slow(
+                &status,
+                "open",
+                &ti.path,
+                t_open.elapsed(),
+                ((queue.len() - head) / ch.max(1)) as u64,
+            );
+            match opened {
                 Ok(s) => {
                     cur_rate = s.sample_rate();
                     cur_ch = s.channels();
                     current = Some(s);
                     fails = 0;
-                    status.starts.lock().record(track_ix, album);
+                    status.starts.lock().record(track_ix, decoded);
                     // Only build a resampler when there is not one already running at this ratio.
                     // Replacing it would zero the filter history, and the first dozen or so frames of
                     // the new track would be the filter settling instead of music: an audible hiccup
@@ -403,7 +451,16 @@ pub fn run(mut f: Feeder) {
         let got = {
             let s = current.as_mut().unwrap();
             raw.clear();
-            match s.read_frames(&mut raw, BLOCK_FRAMES) {
+            let t_read = std::time::Instant::now();
+            let out = s.read_frames(&mut raw, BLOCK_FRAMES);
+            note_slow(
+                &status,
+                "read",
+                &f.reel[track_ix.min(f.reel.len().saturating_sub(1))].path,
+                t_read.elapsed(),
+                ((queue.len() - head) / ch.max(1)) as u64,
+            );
+            match out {
                 Ok(n) => n,
                 Err(e) => {
                     *status.error.lock() = Some(format!("decode: {e}"));
@@ -429,7 +486,8 @@ pub fn run(mut f: Feeder) {
                         // Queue the tail behind anything the ring still owes. It is written by
                         // the same hand-over path as ordinary audio, so the last frames of the
                         // old ratio cannot overtake the block that came before them.
-                        pending.extend_from_slice(&tail);
+                        queue.extend_from_slice(&tail);
+                        decoded += (tail.len() / ch.max(1)) as u64;
                     }
                     resampler = None;
                 }
@@ -452,7 +510,7 @@ pub fn run(mut f: Feeder) {
                     limited.resize(BLOCK_FRAMES * ch, 0.0);
                     let rep = limiter.process(&zeros, &mut limited, BLOCK_FRAMES);
                     publish_limiter(&status, rep);
-                    pending.extend_from_slice(&limited);
+                    queue.extend_from_slice(&limited);
                     sent += BLOCK_FRAMES;
                 }
                 limiter.reset();
@@ -460,17 +518,17 @@ pub fn run(mut f: Feeder) {
                 // used to ignore commands for its full twenty seconds, so a stopped deck kept a
                 // thread alive doing nothing and a test could not tell the two apart.
                 let mut waited = 0;
-                while (status.lookahead_frames() > 0 || !pending.is_empty()) && waited < 2000 {
+                while (status.lookahead_frames() > 0 || head < queue.len()) && waited < 2000 {
                     // The guard tail above is queued rather than written, so the wait has to
                     // carry it to the ring itself or it would end before the last frame landed.
-                    if !pending.is_empty() {
-                        let n = write_ring(&mut f.producer, &pending, ch);
+                    if head < queue.len() {
+                        let n = write_ring(&mut f.producer, &queue[head..], ch);
                         if n > 0 {
-                            pending.drain(..n * ch);
+                            head += n * ch;
                             seq += n as u64;
-                            album += n as u64;
                             status.seq_written.store(seq, Ordering::Relaxed);
                         }
+                        head = compact(&mut queue, head);
                     }
                     if let Ok(cmd) = f.rx.try_recv() {
                         match cmd {
@@ -531,16 +589,11 @@ pub fn run(mut f: Feeder) {
         let rep = limiter.process(&staged, &mut limited, out_frames);
         publish_limiter(&status, rep);
 
-        let pushed = write_ring(&mut f.producer, &limited, ch);
-        if pushed < out_frames {
-            // Keep the frames the ring could not take. They go back in at the top of the loop and
-            // are counted as written only once the device has actually accepted them.
-            pending.extend_from_slice(&limited[pushed * ch..out_frames * ch]);
-        }
-        let pushed = pushed as u64;
-        seq += pushed;
-        album += pushed;
-        status.seq_written.store(seq, Ordering::Relaxed);
+        // Straight into the read-ahead, never into the ring: the hand-over at the top of the loop is
+        // the only writer, so a block that does not fit is carried rather than dropped, and the
+        // queue is counted exactly once — when the device actually accepts the frames.
+        queue.extend_from_slice(&limited[..out_frames * ch]);
+        decoded += out_frames as u64;
         status.latency_frames.store(
             (limiter.latency_frames() + resampler.as_ref().map(|r| r.latency_frames()).unwrap_or(0))
                 as u32,
@@ -549,14 +602,70 @@ pub fn run(mut f: Feeder) {
         let _ = cur_rate;
 
         // ---------- throttle --------------------------------------------------------
-        let fill = seq.saturating_sub(status.seq_consumed.load(Ordering::Relaxed))
-            + (pending.len() / ch.max(1)) as u64;
-        if fill + BLOCK_FRAMES as u64 * 2 >= cap_frames as u64 {
-            std::thread::sleep(std::time::Duration::from_micros(500));
+        // Keep decoding until the read-ahead is full, then wait for the device to make room. This is
+        // the only thing standing between a slow disc and the listener: when the queue is deep, a
+        // read that takes half a second is absorbed by what is already decoded.
+        //
+        // The wait has to be here, in front of the decoder, and it has to keep handing frames over.
+        // A sleep after each decoded block instead of a wait *for space* limits nothing: the decoder
+        // turns two milliseconds of sleep into twenty-three seconds of audio, so the "reserve"
+        // grew without bound and the album position fell minutes behind the sound.
+        status
+            .ahead_frames
+            .store(((queue.len() - head) / ch.max(1)) as u64, Ordering::Relaxed);
+        while ((queue.len() - head) / ch.max(1)) as u64 >= ahead_frames {
+            if head >= queue.len() {
+                break;
+            }
+            let n = write_ring(&mut f.producer, &queue[head..], ch);
+            if n > 0 {
+                head += n * ch;
+                seq += n as u64;
+                status.seq_written.store(seq, Ordering::Relaxed);
+                head = compact(&mut queue, head);
+            }
+            status
+                .ahead_frames
+                .store(((queue.len() - head) / ch.max(1)) as u64, Ordering::Relaxed);
+            if !matches!(status.transport(), Transport::Playing) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        if ((queue.len() - head) / ch.max(1)) as u64 >= ahead_frames {
+            // The deck stopped pulling: leave the rest of the reserve alone and go back to the top,
+            // where pause, stop and seeks are handled.
+            continue;
         }
     }
 
     status.set_transport(Transport::Stopped);
+}
+
+/// File IO slow enough to have been silence: anything past a quarter second is longer than the ring
+/// holds, so it is worth a line in the log. The reserve in the read-ahead is printed with it,
+/// because that is what decides whether the listener heard the stall or never knew about it — a
+/// 600 ms read with eleven seconds in hand is a non-event, the same read with nothing in hand is a
+/// hole in the music.
+fn note_slow(
+    status: &Arc<FeedStatus>,
+    what: &str,
+    path: &str,
+    took: std::time::Duration,
+    reserve_frames: u64,
+) {
+    let us = took.as_micros() as u64;
+    if us > 250_000 {
+        status.read_slow.fetch_add(1, Ordering::Relaxed);
+        status.read_slow_max_us.fetch_max(us, Ordering::Relaxed);
+        let reserve_s =
+            reserve_frames as f64 / status.device_rate.load(Ordering::Relaxed).max(1) as f64;
+        log::warn!(
+            "feeder: {what} took {} ms with {:.1} s in the read-ahead ({path})",
+            us / 1000,
+            reserve_s
+        );
+    }
 }
 
 /// Helper on the starts table: set/extend the entry for `track`.
@@ -610,6 +719,23 @@ pub fn track_start_out(
         acc += frames_at(ti.duration_frames, ti.sample_rate.max(1), dev_rate);
     }
     acc
+}
+
+/// Drop the front of the read-ahead that has already gone into the ring.
+///
+/// Draining a sample at a time would memmove megabytes every block; instead the head index walks
+/// forward and the buffer is compacted rarely, or simply cleared when it empties — which is the
+/// common case once the device has caught up.
+fn compact(queue: &mut Vec<f32>, head: usize) -> usize {
+    if head >= queue.len() {
+        queue.clear();
+        0
+    } else if head >= (1 << 20) {
+        queue.drain(..head);
+        0
+    } else {
+        head
+    }
 }
 
 /// Interleaved write; returns whole frames written.

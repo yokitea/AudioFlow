@@ -366,9 +366,29 @@ impl Player {
         let cur = self
             .status
             .as_ref()
-            .map(|s| s.track.load(Ordering::Relaxed) as usize)
+            .map(|s| self.audible_track(s).0)
             .unwrap_or(0);
         self.seek_track((cur + 1).min(self.reel.len().saturating_sub(1)), 0)
+    }
+
+    /// The track the listener is hearing, and where it starts in the album.
+    ///
+    /// Deliberately not the feeder's track cursor: the feeder sets that when it *reaches* a
+    /// boundary, and with a read-ahead it reaches the next track seconds before the DAC does.
+    /// Reading it as "now playing" would relabel the deck twelve seconds early and make NEXT skip
+    /// a track that had not started yet. Position is what is actually audible, so the starts table
+    /// answers the question.
+    fn audible_track(&self, st: &FeedStatus) -> (usize, u64) {
+        let pos = st.pos.load(Ordering::Relaxed);
+        let starts = st.starts.lock().clone();
+        let mut ix = 0usize;
+        for (i, &s) in starts.iter().enumerate() {
+            if pos >= s {
+                ix = i;
+            }
+        }
+        let ix = ix.min(self.reel.len().saturating_sub(1));
+        (ix, starts.get(ix).copied().unwrap_or(0))
     }
 
     /// Tape-deck behaviour: restart the current track, and only step back if it was already
@@ -377,10 +397,9 @@ impl Player {
     pub fn prev_track(&mut self) -> Result<()> {
         let (cur, near_start) = match self.status.as_ref() {
             Some(st) => {
-                let cur = st.track.load(Ordering::Relaxed) as usize;
+                let (cur, base) = self.audible_track(st);
                 let pos = st.pos.load(Ordering::Relaxed);
                 let rate = st.device_rate.load(Ordering::Relaxed).max(1) as f64;
-                let base = st.starts.lock().get(cur).copied().unwrap_or(0);
                 (cur, (pos.saturating_sub(base)) as f64 / rate < 3.0)
             }
             None => (0, true),
@@ -435,9 +454,8 @@ impl Player {
         let Some(st) = self.status.as_ref() else {
             return (0, 0);
         };
-        let track = st.track.load(Ordering::Relaxed) as usize;
+        let (track, base) = self.audible_track(st);
         let pos = st.pos.load(Ordering::Relaxed);
-        let base = st.starts.lock().get(track).copied().unwrap_or(0);
         let dev = st.device_rate.load(Ordering::Relaxed).max(1);
         let src = self
             .reel
@@ -464,8 +482,7 @@ impl Player {
         };
         let dev = st.device_rate.load(Ordering::Relaxed).max(1);
         let pos = st.pos.load(Ordering::Relaxed);
-        let track = st.track.load(Ordering::Relaxed) as usize;
-        let base = st.starts.lock().get(track).copied().unwrap_or(0);
+        let (track, base) = self.audible_track(st);
         let src = self
             .reel
             .get(track)
@@ -499,6 +516,10 @@ impl Player {
             underrun_frames: st.underrun_frames.load(Ordering::Relaxed),
             device_clock_hz: self.device_clock,
             ring_fill_frames: st.ring_fill_frames.load(Ordering::Relaxed),
+            cb_late: st.cb_late.load(Ordering::Relaxed),
+            cb_late_max_us: st.cb_late_max_us.load(Ordering::Relaxed),
+            read_slow: st.read_slow.load(Ordering::Relaxed),
+            read_slow_max_us: st.read_slow_max_us.load(Ordering::Relaxed),
         }
     }
 
@@ -648,11 +669,12 @@ fn arm<T>(
 where
     T: SizedSample + FromSample<f32>,
 {
-    let mut inter: Vec<f32> = Vec::new();
-    let mut scr: Vec<f32> = Vec::new();
     let cb_st = st.clone();
+    // Scratch space and the callback clock live in the closure, not behind a lock: the audio
+    // thread only ever writes to its own buffers and to atomics.
+    let mut cb_state = Callback::new();
     let cb = move |data: &mut [T], _info: &cpal::OutputCallbackInfo| {
-        callback(data, ch, &mut cons, &mut inter, &mut scr, &mut bank, &cb_st);
+        callback(data, ch, &mut cons, &mut cb_state, &mut bank, &cb_st);
     };
     let err = move |e: cpal::Error| {
         log::error!("output stream error: {e}");
@@ -678,18 +700,52 @@ where
     Ok(stream)
 }
 
+/// The audio thread's own working set: conversion buffers and the callback clock. Owned by the
+/// cpal closure, so it is allocated once when the stream is built and never inside the callback.
+struct Callback {
+    inter: Vec<f32>,
+    scr: Vec<f32>,
+    last: std::time::Instant,
+    first: bool,
+}
+
+impl Callback {
+    fn new() -> Self {
+        Callback {
+            inter: Vec::new(),
+            scr: Vec::new(),
+            last: std::time::Instant::now(),
+            first: true,
+        }
+    }
+}
+
 fn callback<T>(
     data: &mut [T],
     ch: usize,
     cons: &mut rtrb::Consumer<f32>,
-    inter: &mut Vec<f32>,
-    scr: &mut Vec<f32>,
+    cb: &mut Callback,
     bank: &mut MeterBank,
     st: &FeedStatus,
 ) where
     T: SizedSample + FromSample<f32>,
 {
     let need = data.len() / ch.max(1);
+    // How late this callback is against its own period. Anything beyond 50 ms means the OS stopped
+    // scheduling the audio thread (or the device went away and came back), which no counter inside
+    // the stream can report: the frames it should have written were never written at all.
+    let now = std::time::Instant::now();
+    let rate = st.device_rate.load(Ordering::Relaxed).max(1) as u64;
+    let expected_us = need as u64 * 1_000_000 / rate;
+    let delta_us = now.duration_since(cb.last).as_micros() as u64;
+    cb.last = now;
+    if cb.first {
+        cb.first = false;
+    } else if delta_us > expected_us + 50_000 {
+        st.cb_late.fetch_add(1, Ordering::Relaxed);
+        st.cb_late_max_us
+            .fetch_max(delta_us - expected_us, Ordering::Relaxed);
+    }
     // default output is silence, so any path that stops early leaves no stale sample behind
     for v in data.iter_mut() {
         *v = T::from_sample(0.0f32);
@@ -710,8 +766,8 @@ fn callback<T>(
     if consumed < barrier {
         let want = ((barrier - consumed).min(need as u64) as usize) * ch;
         if want > 0 {
-            scr.resize(want, 0.0);
-            let (got, _) = cons.pop_partial_slice(&mut scr[..want]);
+            cb.scr.resize(want, 0.0);
+            let (got, _) = cons.pop_partial_slice(&mut cb.scr[..want]);
             let frames = got.len() / ch;
             consumed += frames as u64;
             at = frames;
@@ -724,9 +780,9 @@ fn callback<T>(
     if frames == 0 {
         return;
     }
-    inter.clear();
-    inter.resize(frames * ch, 0.0);
-    let (got, _) = cons.pop_partial_slice(&mut inter[..frames * ch]);
+    cb.inter.clear();
+    cb.inter.resize(frames * ch, 0.0);
+    let (got, _) = cons.pop_partial_slice(&mut cb.inter[..frames * ch]);
     let real = got.len() / ch; // underrun tail is already silent
                                // Silence after the reel has run out is not a dropout: the feeder has nothing left to give, so
                                // counting it would report the album's own tail as "lost" seconds for as long as the deck
@@ -742,7 +798,7 @@ fn callback<T>(
         .store((cons.slots() / ch.max(1)) as u32, Ordering::Relaxed);
     for f in 0..frames {
         for c in 0..ch {
-            data[(at + f) * ch + c] = T::from_sample(inter[f * ch + c]);
+            data[(at + f) * ch + c] = T::from_sample(cb.inter[f * ch + c]);
         }
     }
 
@@ -753,7 +809,7 @@ fn callback<T>(
     st.pos.fetch_add(real as u64, Ordering::Relaxed);
     let dt = frames as f32 / st.device_rate.load(Ordering::Relaxed).max(1) as f32;
     bank.process(
-        inter,
+        &cb.inter,
         frames,
         dt,
         f32::from_bits(st.limiter_red_db.load(Ordering::Relaxed)),

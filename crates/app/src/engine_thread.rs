@@ -156,12 +156,16 @@ fn engine_main(app: tauri::AppHandle, rx: Receiver<Packet>) {
         }
     };
     let mut reels: Vec<Reel> = Vec::new();
+    let mut reported = Stalls::default();
 
     while let Ok(pkt) = rx.recv() {
         // Shutdown is checked before dispatch so the answer can still be delivered to whoever asked
         // (the window-close handler fires it without a reply slot, which is why replies are Option).
         let last = matches!(pkt.req, Req::Shutdown);
         let resp = handle(pkt.req, &mut player, &mut reels);
+        if let Resp::State(state, _) = &resp {
+            reported.report(state);
+        }
         if let Some(r) = pkt.reply {
             let _ = r.send(resp);
         }
@@ -170,6 +174,37 @@ fn engine_main(app: tauri::AppHandle, rx: Receiver<Packet>) {
         }
     }
     player.shutdown();
+}
+
+/// Two stalls the engine can measure but cannot fix: the OS not waking the audio thread, and
+/// storage answering slower than the ring lasts. Both are heard as "the deck glitched", so the log
+/// names whichever one actually happened instead of leaving the listener to guess — and it stays
+/// quiet when neither does.
+#[derive(Default)]
+struct Stalls {
+    late: u32,
+    slow: u32,
+}
+
+impl Stalls {
+    fn report(&mut self, d: &DeckState) {
+        if d.cb_late > self.late {
+            self.late = d.cb_late;
+            log::warn!(
+                "device: {} late callback(s), worst {} ms past its buffer",
+                d.cb_late,
+                d.cb_late_max_us / 1000
+            );
+        }
+        if d.read_slow > self.slow {
+            self.slow = d.read_slow;
+            log::warn!(
+                "storage: {} slow read(s), worst {} ms",
+                d.read_slow,
+                d.read_slow_max_us / 1000
+            );
+        }
+    }
 }
 
 fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {

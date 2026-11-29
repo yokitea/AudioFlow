@@ -38,8 +38,8 @@ fn write_wav(path: &std::path::Path, frames: FramePos) {
     hdr.extend_from_slice(&16u32.to_le_bytes());
     hdr.extend_from_slice(&1u16.to_le_bytes());
     hdr.extend_from_slice(&(CH as u16).to_le_bytes());
-    hdr.extend_from_slice(&(RATE as u32).to_le_bytes());
-    hdr.extend_from_slice(&((RATE as u32) * CH as u32 * 3).to_le_bytes());
+    hdr.extend_from_slice(&RATE.to_le_bytes());
+    hdr.extend_from_slice(&(RATE * CH as u32 * 3).to_le_bytes());
     hdr.extend_from_slice(&((CH * 3) as u16).to_le_bytes());
     hdr.extend_from_slice(&24u16.to_le_bytes());
     hdr.extend_from_slice(b"data");
@@ -159,7 +159,7 @@ fn unity_volume_leaves_every_sample_alone() {
         bad.is_none(),
         "sample {bad:?} differs from the decode at 0 dB"
     );
-    let facts = status.facts.lock().clone();
+    let facts = *status.facts.lock();
     assert!(!facts.volume_applied, "0 dB reported as volume applied");
     assert!(
         facts.bit_perfect,
@@ -180,7 +180,7 @@ fn the_knob_scales_every_sample_by_exactly_its_db() {
         worst < 1e-7,
         "-12 dB was not a clean multiply: worst error {worst:e}"
     );
-    let facts = status.facts.lock().clone();
+    let facts = *status.facts.lock();
     assert!(
         facts.volume_applied,
         "volume was not reported as volume applied"

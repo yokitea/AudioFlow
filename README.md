@@ -148,7 +148,7 @@ instead of sharing the stream. See `crates/app/src/engine_thread.rs`.
 
 ## What is verified, and how
 
-`cargo test -p audioflow-engine` (50 tests) plus three ignored tests that run against a real folder.
+`cargo test -p audioflow-engine` (51 tests) plus three ignored tests that run against a real folder.
 
 | claim | check |
 |---|---|
@@ -181,8 +181,19 @@ that visible instead of plausible:
 | claim | check |
 |---|---|
 | a device pulling in hardware-sized bites costs no frames | `backpressure.rs`: two tracks, five rate combinations, sample-for-sample against a single-pass reference |
+| a slow device that keeps the ring full still gets every frame | `a_slow_device_never_has_a_block_thrown_away`: 64-frame pulls, so the ring really fills — the fast-draining test could never reach that state |
 | the DAC's clock and the feed rate agree | the deck says so — a device that reports one rate and runs another is replanned at the clock it actually uses |
 | nothing was silently padded with silence | `underrun_frames` in the deck state; the path strip names the seconds lost, if any |
+
+Fixing the samples-versus-frames bug exposed its twin. Keeping the refused tail in a queue was
+right, but the loop then went on to read the next block while that tail still waited for room, and
+discarded the block it had just decoded. The producer is far faster than the DAC, so the ring is
+full almost all the time: nearly every block after the first partial push was thrown away. A
+20-second track was decoded end to end in about three seconds, and the deck played a handful of
+fragments from the start before declaring end-of-file — which sounds exactly like a deck running at
+the wrong speed through a broken radio. The hand-over is now one-way: a block is either accepted by
+the ring or parked, and no new block is read until the parked one is in. Nothing is ever dropped
+because the DAC was momentarily busy.
 
 Resampler response (192-tap per phase, Kaiser β=10, passband edge 0.95·Nyquist):
 

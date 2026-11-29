@@ -234,10 +234,13 @@ pub fn run(mut f: Feeder) {
     let mut seq: u64 = status.seq_written.load(Ordering::Relaxed);
     let mut album: u64 = status.pos.load(Ordering::Relaxed);
     let mut fails = 0usize;
+    // A command that arrives while the feeder is busy draining the guard tail (end of reel)
+    // cannot be handled there without dropping it; park it and pick it up at the top of the loop.
+    let mut deferred: Option<Cmd> = None;
 
     'outer: loop {
         // ---------- control --------------------------------------------------------
-        while let Ok(cmd) = f.rx.try_recv() {
+        while let Some(cmd) = deferred.take().or_else(|| f.rx.try_recv().ok()) {
             match cmd {
                 Cmd::Quit => break 'outer,
                 Cmd::Pause => status.set_transport(Transport::Paused),
@@ -296,7 +299,9 @@ pub fn run(mut f: Feeder) {
                     status.track.store(track as u32, Ordering::Relaxed);
 
                     // Discard everything the ring still holds from the old position, then resume
-                    // counting album position from the target.
+                    // counting album position from the target. A block the ring refused belongs
+                    // to the old position too, so it must not be written after the seek.
+                    pending.clear();
                     status.barrier.store(seq, Ordering::Relaxed);
                     album = target;
                     status.pos.store(target, Ordering::Relaxed);
@@ -312,6 +317,25 @@ pub fn run(mut f: Feeder) {
         if t == Transport::Paused || t == Transport::Stopped {
             std::thread::sleep(std::time::Duration::from_millis(4));
             continue;
+        }
+
+        // Anything the ring refused last time goes in before another block is read. Reading while
+        // a tail was still owed used to throw the freshly processed block away: the producer runs
+        // far ahead of the DAC, so the ring is nearly always full, and almost every block after
+        // the first partial write was dropped. A 20 s track was decoded end to end in three
+        // seconds and the deck played a shredded handful of fragments from the start.
+        if !pending.is_empty() {
+            let n = write_ring(&mut f.producer, &pending, ch);
+            if n > 0 {
+                pending.drain(..n * ch);
+                seq += n as u64;
+                album += n as u64;
+                status.seq_written.store(seq, Ordering::Relaxed);
+            }
+            if !pending.is_empty() {
+                std::thread::sleep(std::time::Duration::from_micros(300));
+                continue;
+            }
         }
 
         // ---------- source ----------------------------------------------------------
@@ -395,10 +419,10 @@ pub fn run(mut f: Feeder) {
                     let mut tail = Vec::with_capacity(BLOCK_FRAMES * ch);
                     let p = r.flush(&mut tail) as u64;
                     if p > 0 {
-                        let w = write_ring(&mut f.producer, &tail, ch) as u64;
-                        seq += w;
-                        album += w;
-                        status.seq_written.store(seq, Ordering::Relaxed);
+                        // Queue the tail behind anything the ring still owes. It is written by
+                        // the same hand-over path as ordinary audio, so the last frames of the
+                        // old ratio cannot overtake the block that came before them.
+                        pending.extend_from_slice(&tail);
                     }
                     resampler = None;
                 }
@@ -421,33 +445,46 @@ pub fn run(mut f: Feeder) {
                     limited.resize(BLOCK_FRAMES * ch, 0.0);
                     let rep = limiter.process(&zeros, &mut limited, BLOCK_FRAMES);
                     publish_limiter(&status, rep);
-                    let n = write_ring(&mut f.producer, &limited, ch);
-                    seq += n as u64;
-                    album += n as u64;
-                    status.seq_written.store(seq, Ordering::Relaxed);
+                    pending.extend_from_slice(&limited);
                     sent += BLOCK_FRAMES;
-                    if n == 0 {
-                        std::thread::sleep(std::time::Duration::from_millis(2));
-                    }
                 }
                 limiter.reset();
                 // Wait for the guard's delay line to reach the ring, but stay listening: this loop
                 // used to ignore commands for its full twenty seconds, so a stopped deck kept a
                 // thread alive doing nothing and a test could not tell the two apart.
                 let mut waited = 0;
-                while status.lookahead_frames() > 0 && waited < 2000 {
+                while (status.lookahead_frames() > 0 || !pending.is_empty()) && waited < 2000 {
+                    // The guard tail above is queued rather than written, so the wait has to
+                    // carry it to the ring itself or it would end before the last frame landed.
+                    if !pending.is_empty() {
+                        let n = write_ring(&mut f.producer, &pending, ch);
+                        if n > 0 {
+                            pending.drain(..n * ch);
+                            seq += n as u64;
+                            album += n as u64;
+                            status.seq_written.store(seq, Ordering::Relaxed);
+                        }
+                    }
                     if let Ok(cmd) = f.rx.try_recv() {
                         match cmd {
                             Cmd::Quit => break 'outer,
                             Cmd::Pause => status.set_transport(Transport::Paused),
                             Cmd::Resume => status.set_transport(Transport::Playing),
-                            Cmd::Seek { .. } | Cmd::Config(_) => break,
+                            // Handing the command back to the top of the loop is the only way
+                            // to honour it: consuming it here and breaking would swallow the
+                            // seek and leave the deck at EOF instead.
+                            Cmd::Seek { .. } | Cmd::Config(_) => {
+                                deferred = Some(cmd);
+                                break;
+                            }
                         }
                     }
                     std::thread::sleep(std::time::Duration::from_millis(10));
                     waited += 1;
                 }
-                status.set_transport(Transport::Eof);
+                if deferred.is_none() {
+                    status.set_transport(Transport::Eof);
+                }
             }
             continue;
         }
@@ -484,23 +521,10 @@ pub fn run(mut f: Feeder) {
         let rep = limiter.process(&staged, &mut limited, out_frames);
         publish_limiter(&status, rep);
 
-        // Anything still owed from the previous block goes in first, so the tape never skips.
-        if !pending.is_empty() {
-            let n = write_ring(&mut f.producer, &pending, ch);
-            if n == 0 {
-                std::thread::sleep(std::time::Duration::from_micros(400));
-                continue;
-            }
-            pending.drain(..n * ch);
-            seq += n as u64;
-            album += n as u64;
-            status.seq_written.store(seq, Ordering::Relaxed);
-            if !pending.is_empty() {
-                continue;
-            }
-        }
         let pushed = write_ring(&mut f.producer, &limited, ch);
         if pushed < out_frames {
+            // Keep the frames the ring could not take. They go back in at the top of the loop and
+            // are counted as written only once the device has actually accepted them.
             pending.extend_from_slice(&limited[pushed * ch..out_frames * ch]);
         }
         let pushed = pushed as u64;
@@ -515,7 +539,8 @@ pub fn run(mut f: Feeder) {
         let _ = cur_rate;
 
         // ---------- throttle --------------------------------------------------------
-        let fill = seq.saturating_sub(status.seq_consumed.load(Ordering::Relaxed));
+        let fill = seq.saturating_sub(status.seq_consumed.load(Ordering::Relaxed))
+            + (pending.len() / ch.max(1)) as u64;
         if fill + BLOCK_FRAMES as u64 * 2 >= cap_frames as u64 {
             std::thread::sleep(std::time::Duration::from_micros(500));
         }

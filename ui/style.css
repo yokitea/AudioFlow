@@ -8,6 +8,12 @@
 
 * { box-sizing: border-box; }
 
+:root { color-scheme: dark; }
+
+/* WKWebView paints a selection in system blue, which reads as a stray rectangle on a walnut deck.
+   Warm it to the faceplate's own amber so even a mis-drag looks like part of the furniture. */
+::selection { background: rgba(224, 166, 87, 0.35); color: #f6ead2; }
+
 html, body {
   margin: 0;
   padding: 0;
@@ -94,10 +100,11 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 168px;
   align-items: center;
-  flex: 1;
+  flex: 1 1 auto;
   min-height: 150px;
   gap: 16px;
   padding: 6px 8px 2px;
+  overflow: hidden;
   border-radius: 10px;
   background: linear-gradient(180deg, #131110, #1c1917 55%, #100f0e);
   box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.75), 0 1px 0 rgba(255, 255, 255, 0.05);
@@ -146,6 +153,7 @@ body {
 }
 .bayplate .v {
   font: 12px ui-monospace, "SF Mono", Menlo, monospace;
+  white-space: nowrap;
   color: #e3c88e;
   text-shadow: 0 0 10px rgba(227, 200, 142, 0.25);
 }
@@ -157,6 +165,8 @@ body {
   grid-template-columns: minmax(0, 1fr) 150px minmax(0, 1fr);
   gap: 14px;
   align-items: end;
+  /* The meters are the instrument. They keep their size; the tape bay above gives up height first. */
+  flex: 0 0 auto;
 }
 
 .meterbox {
@@ -255,6 +265,7 @@ body {
 /* ------------------------------------------------------------------ transport */
 
 .path {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -308,6 +319,7 @@ body {
 
 .transport {
   margin-top: auto;
+  flex: 0 0 auto;
   padding: 12px 22px 16px 26px;
   border-top: 1px solid #0d0c0b;
   background: linear-gradient(180deg, #1a1816, #131110);
@@ -403,7 +415,9 @@ body {
   background: linear-gradient(180deg, #241f1c, #16130f 60%, #100e0c);
   border: 1px solid #0a0908;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 18px 40px rgba(0, 0, 0, 0.55);
-  overflow: hidden;
+  /* the console can outgrow a short panel; scroll it rather than clip the Apply button */
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 
 .sidehead { display: flex; align-items: center; gap: 10px; }
@@ -472,12 +486,15 @@ body {
   list-style: none;
   margin: 0;
   padding: 4px 0 0;
-  overflow: auto;
+  /* A list scrolls down. Sideways it only ever means a row is a few pixels too wide, which drags a
+     second scrollbar across the bottom of the panel and reads as a bug. */
+  overflow-x: hidden;
+  overflow-y: auto;
   min-height: 0;
   flex: 1;
-  scrollbar-width: thin;
-  scrollbar-color: #3a342e #100e0d;
 }
+/* No standard scrollbar-width here: when that property is set WebKit drops these pseudo-elements
+   and paints the native scrollbar, which is white in light mode — a plastic strip on the deck. */
 .list::-webkit-scrollbar { width: 9px; }
 .list::-webkit-scrollbar-track { background: #100e0d; }
 .list::-webkit-scrollbar-thumb { background: #3a342e; border-radius: 5px; }
@@ -642,11 +659,62 @@ input[type="range"]::-moz-range-thumb {
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 .toast.err { border-color: #7a2a1e; color: #ffd9d0; }
 
-@media (max-width: 1080px) {
-  .rack { grid-template-columns: minmax(0, 1fr); }
-  .side { max-height: 520px; }
+/* A 1024x600 second panel is still a desk, not a phone. Two columns fit with a slimmer shelf.
+   The old rule stacked the shelf under the deck; because the rack was height-locked, that made the
+   deck give up the space instead, and the first thing to go was the VU meters. */
+@media (max-width: 1150px) {
+  body { padding: 12px; }
+  .rack { grid-template-columns: minmax(0, 1fr) 340px; gap: 12px; }
+  .side { padding: 12px; }
+  .split { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 8px; }
+  /* the shelf pane is narrow here: keep the remove key, drop the decoration that pushes it out */
+  .list li.album .cue { display: none; }
+  .path { gap: 4px; }
+  .stage { padding: 3px 6px; }
+  .pathtail { letter-spacing: 0.04em; }
+}
+
+/* Short panels: tighten the furniture, never the instruments. The tape bay absorbs the loss. */
+@media (max-height: 720px) {
+  .deckface { padding: 10px 16px 8px 20px; gap: 8px; }
+  .logo { font-size: 18px; }
+  .tapebay {
+    grid-template-columns: minmax(0, 1fr) 176px;
+    min-height: 88px;
+    gap: 10px;
+    padding: 4px 6px 2px;
+  }
+  .reels { max-height: 170px; }
+  .bayplate { padding: 8px 10px; gap: 3px; }
+  .meterrow { gap: 10px; }
+  .meterbox { padding: 6px 6px 4px; }
+  .lampgroup { padding-top: 4px; }
+  .centercolumn { padding: 8px 8px 9px; gap: 6px; }
+  .counterdigits { font-size: 22px; padding: 4px 6px; }
+  .path { padding: 6px 8px; }
+  .transport { padding: 8px 16px 10px 20px; }
+  .key { padding: 7px 10px; }
+  .scrub { margin-top: 8px; }
+  .scrubhead { margin-bottom: 4px; }
+  .console { gap: 5px; }
+}
+
+/* Below ~900 two columns crowd each other, so the shelf goes underneath and the page scrolls. */
+@media (max-width: 900px) {
+  .rack { grid-template-columns: minmax(0, 1fr); height: auto; }
+  .side { max-height: none; }
+  .deck { min-height: 460px; }
   body { overflow: auto; }
 }
+
+/* If the panel is shorter than the deck can honestly be, scroll instead of shrinking the meters. */
+@media (max-height: 560px) {
+  body { overflow: auto; }
+  .rack { height: auto; min-height: 100%; }
+  .deck { min-height: 500px; }
+  .side { max-height: none; }
+}
+
 @media (max-width: 780px) {
   .meterrow { grid-template-columns: minmax(0, 1fr); }
   .centercolumn { order: -1; }

@@ -41,6 +41,13 @@ is modelled honestly: a real moving-coil meter integrates ~300 ms and deflects i
 near the top. 0 VU is the alignment level (`vu_reference_db`, default -18 dBFS), so a tape op reads
 +3 VU and sees +3 VU.
 
+The deck is furniture with a priority order, and the meters are at the top of it. On a 1024×600
+second panel it stays two columns — the shelf narrows to 340 px rather than sliding underneath — and a
+short window gives up tape-bay height, padding and key size before it touches a dial. Only below
+~900 px wide does the shelf move under the deck, and only below ~560 px tall does the page scroll
+instead of squeezing the meters toward nothing. Scrollbars are drawn, not native: the platform's are
+white in light mode, which looks like a strip of plastic laid across the walnut.
+
 ## Run it
 
 ```bash

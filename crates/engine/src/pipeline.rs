@@ -24,7 +24,7 @@
 //! Counters, deliberately separate because they answer different questions:
 //!
 //! * `seq_written` / `seq_consumed` — monotonic ring cursors. Used for queue depth and for the
-//!   seek drain barrier. Never reset.
+//!   seek flush handshake. Never reset.
 //! * `pos` — album position in output frames of what the listener is hearing. A seek sets this
 //!   directly, which is why the ring cursors cannot double as position.
 //! * `starts[i]` — album position where track *i* begins, recorded by the feeder as it crosses the
@@ -38,7 +38,10 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::decoder::Source;
 use crate::limiter::{LimiterReport, PeakGuard};
-use crate::model::{db_to_lin, EngineConfig, Hertz, PipelineFacts, TrackInfo, Transport};
+use crate::model::{
+    db_to_lin, EngineConfig, Hertz, PipelineFacts, TrackInfo, Transport, TIME_BUCKETS,
+    TIME_BUCKETS_US,
+};
 use crate::resampler::Resampler;
 
 /// Frames pulled from the decoder per iteration: ~23 ms at 44.1 kHz, comfortably larger than the
@@ -51,6 +54,47 @@ pub const BLOCK_FRAMES: usize = 1024;
 /// occasionally takes half a second to answer and a disc that is audible. It also covers the joins:
 /// opening the next file costs one cold read, which is exactly where the stalls cluster.
 pub const AHEAD_MS: u64 = 12_000;
+
+/// An IO wait shorter than this is not worth a log line, but it can still become a hole when the
+/// read-ahead has not filled yet (startup, the first seconds after a seek). The old 250 ms
+/// threshold counted none of those, which is why a deck that stuttered reported a clean bill of
+/// health. Everything past this is counted; only the reads that outlasted a whole ring are logged.
+const IO_STALL_US: u64 = 80_000;
+const IO_LOG_US: u64 = 250_000;
+
+/// A fixed-size, allocation-free timing histogram. One relaxed atomic per bucket: the audio
+/// callback can record into it without a lock, and the UI can snapshot it without disturbing
+/// the writer. Counts are cumulative for the life of the `FeedStatus` (i.e. one reel).
+pub struct TimingHistogram {
+    pub buckets: [AtomicU32; TIME_BUCKETS],
+}
+
+impl Default for TimingHistogram {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TimingHistogram {
+    pub fn new() -> Self {
+        TimingHistogram {
+            buckets: std::array::from_fn(|_| AtomicU32::new(0)),
+        }
+    }
+
+    #[inline]
+    pub fn record(&self, us: u64) {
+        let i = TIME_BUCKETS_US
+            .iter()
+            .position(|&edge| us <= edge)
+            .unwrap_or(TIME_BUCKETS_US.len());
+        self.buckets[i].fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn snapshot(&self) -> [u32; TIME_BUCKETS] {
+        std::array::from_fn(|i| self.buckets[i].load(Ordering::Relaxed))
+    }
+}
 
 /// Commands from the UI thread to the feeder.
 #[derive(Clone, Debug)]
@@ -71,7 +115,11 @@ pub struct FeedStatus {
     pub transport: AtomicU8,
     pub seq_written: AtomicU64,
     pub seq_consumed: AtomicU64,
-    pub barrier: AtomicU64,
+    /// Generation of the most recent flush request, raised by the feeder on every seek.
+    pub flush_seq: AtomicU64,
+    /// Generation the callback has finished draining the ring for. The feeder may only hand new
+    /// audio over once this has caught up with `flush_seq`.
+    pub flushed_seq: AtomicU64,
     pub pos: AtomicU64,
     pub track: AtomicU32,
     pub device_rate: AtomicU32,
@@ -110,6 +158,14 @@ pub struct FeedStatus {
     /// of buffer, and a slow read is otherwise indistinguishable from "the DAC glitched".
     pub read_slow: AtomicU32,
     pub read_slow_max_us: AtomicU64,
+    /// Distribution of how late each audio callback was against its own period. The single
+    /// `cb_late` threshold only saw the tail; the buckets can show a deck that is consistently
+    /// 10 ms late without ever crossing it.
+    pub cb_hist: TimingHistogram,
+    pub cb_total: AtomicU64,
+    /// Distribution of every file IO duration, not just the ones past `IO_STALL_US`. A run of
+    /// 40–70 ms reads looks healthy by the old counter and still eats a small reserve.
+    pub io_hist: TimingHistogram,
     pub starts: parking_lot::Mutex<Vec<u64>>,
     pub facts: parking_lot::Mutex<PipelineFacts>,
     pub error: parking_lot::Mutex<Option<String>>,
@@ -121,7 +177,8 @@ impl FeedStatus {
             transport: AtomicU8::new(Transport::Stopped as u8),
             seq_written: AtomicU64::new(0),
             seq_consumed: AtomicU64::new(0),
-            barrier: AtomicU64::new(0),
+            flush_seq: AtomicU64::new(0),
+            flushed_seq: AtomicU64::new(0),
             pos: AtomicU64::new(0),
             track: AtomicU32::new(0),
             device_rate: AtomicU32::new(44100),
@@ -139,6 +196,9 @@ impl FeedStatus {
             ahead_frames: AtomicU64::new(0),
             read_slow: AtomicU32::new(0),
             read_slow_max_us: AtomicU64::new(0),
+            cb_hist: TimingHistogram::new(),
+            cb_total: AtomicU64::new(0),
+            io_hist: TimingHistogram::new(),
             starts: parking_lot::Mutex::new(vec![0]),
             facts: parking_lot::Mutex::new(PipelineFacts::default()),
             error: parking_lot::Mutex::new(None),
@@ -283,6 +343,9 @@ pub fn run(mut f: Feeder) {
     // A command that arrives while the feeder is busy draining the guard tail (end of reel)
     // cannot be handled there without dropping it; park it and pick it up at the top of the loop.
     let mut deferred: Option<Cmd> = None;
+    // Liveness valve for the flush handshake: a seek sent while no callback is running must not
+    // park the feeder forever. In a live stream the acknowledgement arrives within one period.
+    let mut flush_wait: Option<std::time::Instant> = None;
 
     'outer: loop {
         // ---------- control --------------------------------------------------------
@@ -347,7 +410,13 @@ pub fn run(mut f: Feeder) {
                     // to the old position too, so it must not be written after the seek.
                     queue.clear();
                     head = 0;
-                    status.barrier.store(seq, Ordering::Relaxed);
+                    // Ask the callback to throw the whole ring away in one go. It acknowledges by
+                    // advancing `flushed_seq`, and the hand-over below waits for that before
+                    // writing anything. The old barrier drained the ring at the device's own pace,
+                    // so a seek cost up to a full ring (~370 ms at the default 250 ms buffer) of
+                    // silence that no counter could see.
+                    status.flush_seq.fetch_add(1, Ordering::Relaxed);
+                    flush_wait = Some(std::time::Instant::now());
                     status.rewarm.store(true, Ordering::Relaxed);
                     decoded = target;
                     status.pos.store(target, Ordering::Relaxed);
@@ -375,6 +444,12 @@ pub fn run(mut f: Feeder) {
         // sitting in RAM. Reading while a tail was still owed used to throw the freshly processed
         // block away — the producer runs far ahead of the DAC, so almost every block after a partial
         // write was dropped and a 20 s track came out shredded.
+        if flush_pending(&status, &mut flush_wait) {
+            // The old audio is still in the ring. Writing now would queue the new samples behind
+            // it, and the callback's flush would throw them away along with the old position.
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            continue;
+        }
         if head < queue.len() {
             let n = write_ring(&mut f.producer, &queue[head..], ch);
             if n > 0 {
@@ -397,7 +472,7 @@ pub fn run(mut f: Feeder) {
             let ti = f.reel[track_ix].clone();
             let t_open = std::time::Instant::now();
             let opened = Source::open(&ti);
-            note_slow(
+            note_io(
                 &status,
                 "open",
                 &ti.path,
@@ -454,7 +529,7 @@ pub fn run(mut f: Feeder) {
             raw.clear();
             let t_read = std::time::Instant::now();
             let out = s.read_frames(&mut raw, BLOCK_FRAMES);
-            note_slow(
+            note_io(
                 &status,
                 "read",
                 &f.reel[track_ix.min(f.reel.len().saturating_sub(1))].path,
@@ -487,7 +562,13 @@ pub fn run(mut f: Feeder) {
                         // Queue the tail behind anything the ring still owes. It is written by
                         // the same hand-over path as ordinary audio, so the last frames of the
                         // old ratio cannot overtake the block that came before them.
-                        queue.extend_from_slice(&tail);
+                        // The tail is still audio from the old rate. Send it through the guard
+                        // like every other sample instead of letting the join bypass the ceiling;
+                        // the silence push below then drains it out of the delay line.
+                        let mut guarded_tail = vec![0.0f32; tail.len()];
+                        let rep = limiter.process(&tail, &mut guarded_tail, tail.len() / ch.max(1));
+                        publish_limiter(&status, rep);
+                        queue.extend_from_slice(&guarded_tail);
                         decoded += (tail.len() / ch.max(1)) as u64;
                     }
                     resampler = None;
@@ -627,12 +708,13 @@ pub fn run(mut f: Feeder) {
     status.set_transport(Transport::Stopped);
 }
 
-/// File IO slow enough to have been silence: anything past a quarter second is longer than the ring
-/// holds, so it is worth a line in the log. The reserve in the read-ahead is printed with it,
-/// because that is what decides whether the listener heard the stall or never knew about it — a
-/// 600 ms read with eleven seconds in hand is a non-event, the same read with nothing in hand is a
-/// hole in the music.
-fn note_slow(
+/// Record one file IO duration and warn only when it outlasted a whole ring.
+///
+/// Every duration lands in `io_hist`; the counter and the log line are for the ones that could
+/// actually have become silence. The reserve in the read-ahead is printed with those, because
+/// that is what decides whether the listener heard the stall or never knew about it — a 600 ms
+/// read with eleven seconds in hand is a non-event, the same read with nothing in hand is a hole.
+fn note_io(
     status: &Arc<FeedStatus>,
     what: &str,
     path: &str,
@@ -640,9 +722,19 @@ fn note_slow(
     reserve_frames: u64,
 ) {
     let us = took.as_micros() as u64;
-    if us > 250_000 {
-        status.read_slow.fetch_add(1, Ordering::Relaxed);
-        status.read_slow_max_us.fetch_max(us, Ordering::Relaxed);
+    // Every read goes into the histogram, including the ones the counter below ignores. A deck
+    // that stutters with `read_slow == 0` usually has a cluster of moderate reads, not one huge
+    // one, and only the distribution can show that.
+    status.io_hist.record(us);
+    if us <= IO_STALL_US {
+        return;
+    }
+    // Count every stall that could have become a hole, including the 80–250 ms reads the old
+    // threshold called healthy. A short read with an empty reserve is as audible as a long one
+    // with a full reserve, so the counter must not depend on which side of a log line it landed.
+    status.read_slow.fetch_add(1, Ordering::Relaxed);
+    status.read_slow_max_us.fetch_max(us, Ordering::Relaxed);
+    if us >= IO_LOG_US {
         let reserve_s =
             reserve_frames as f64 / status.device_rate.load(Ordering::Relaxed).max(1) as f64;
         log::warn!(
@@ -651,6 +743,51 @@ fn note_slow(
             reserve_s
         );
     }
+}
+
+/// True while the callback has not acknowledged the flush raised by the last seek.
+///
+/// The feeder keeps its new audio in the read-ahead until then: writing early would queue it
+/// behind the old position, where the callback's one-shot flush would discard it too. `wait` is
+/// only a liveness valve — a stream whose callback is not running cannot acknowledge anything,
+/// and a seek sent into such a stream must not park the feeder for good. A live stream acknowledges
+/// within one audio period, so the timeout is not part of the normal path.
+fn flush_pending(status: &FeedStatus, wait: &mut Option<std::time::Instant>) -> bool {
+    if status.flushed_seq.load(Ordering::Relaxed) >= status.flush_seq.load(Ordering::Relaxed) {
+        *wait = None;
+        return false;
+    }
+    let started = wait.get_or_insert_with(std::time::Instant::now);
+    if started.elapsed() > std::time::Duration::from_millis(2_000) {
+        log::warn!("seek flush unacknowledged after 2 s; resuming without it");
+        *wait = None;
+        return false;
+    }
+    true
+}
+
+/// Drop every frame currently in the ring at full speed, emitting none of it.
+///
+/// Used by the audio callback when a seek raises a new flush generation. `scratch` belongs to the
+/// callback, so the audio path never allocates. Draining the whole ring here is a bounded memcpy
+/// (at most the ring capacity), which is why a seek costs one callback period and not one ring.
+pub fn discard_ring(consumer: &mut Consumer<f32>, scratch: &mut Vec<f32>, ch: usize) -> u64 {
+    // The ring now holds the read-ahead (seconds, not milliseconds). Never resize the scratch to
+    // the whole ring inside the audio callback: that is an allocation on the audio path. Drain
+    // in fixed chunks instead; the scratch is allocated once on the first flush and reused.
+    if scratch.is_empty() {
+        scratch.resize(8192.max(ch.max(1)), 0.0);
+    }
+    let mut dropped = 0u64;
+    while consumer.slots() > 0 {
+        let n = consumer.slots().min(scratch.len());
+        let (got, _) = consumer.pop_partial_slice(&mut scratch[..n]);
+        if got.is_empty() {
+            break;
+        }
+        dropped += (got.len() / ch.max(1)) as u64;
+    }
+    dropped
 }
 
 /// Helper on the starts table: set/extend the entry for `track`.
@@ -962,5 +1099,58 @@ mod tests {
         ];
         assert_eq!(track_start_out(&st, &reel, 2, 48000), 96000);
         assert_eq!(track_start_out(&st, &reel, 0, 48000), 0);
+    }
+
+    #[test]
+    fn a_seek_flush_discards_the_whole_ring_in_one_step() {
+        let mut r = RingHandles::new(2, 64);
+        let cap = r.tx.slots() / 2;
+        assert_eq!(
+            write_ring(&mut r.tx, &interleaved(cap, 2, 0.3), 2),
+            cap,
+            "the ring must be full for this to mean anything"
+        );
+        let mut scratch = Vec::new();
+        let dropped = discard_ring(&mut r.rx, &mut scratch, 2);
+        assert_eq!(
+            dropped, cap as u64,
+            "the flush dropped {dropped} of {cap} frames — the old barrier spread this over \
+             dozens of callbacks and called the silence 'normal'"
+        );
+        assert_eq!(r.rx.slots(), 0, "the flush left old audio in the ring");
+    }
+
+    #[test]
+    fn the_flush_gate_opens_only_on_the_callback_ack() {
+        let st = FeedStatus::new();
+        let mut wait = None;
+        st.flush_seq.fetch_add(1, Ordering::Relaxed);
+        assert!(
+            flush_pending(&st, &mut wait),
+            "the feeder must not write new audio before the callback has drained the old ring"
+        );
+        st.flushed_seq
+            .store(st.flush_seq.load(Ordering::Relaxed), Ordering::Relaxed);
+        assert!(
+            !flush_pending(&st, &mut wait),
+            "the ack must open the hand-over gate again"
+        );
+        assert!(wait.is_none(), "the liveness timer must be cleared on ack");
+    }
+
+    #[test]
+    fn timing_histogram_separates_jitter_from_stalls() {
+        let h = TimingHistogram::new();
+        let samples = [
+            1_000u64, 3_000, 7_000, 15_000, 30_000, 70_000, 150_000, 400_000,
+        ];
+        for &us in &samples {
+            h.record(us);
+        }
+        let got = h.snapshot();
+        assert_eq!(got.len(), TIME_BUCKETS);
+        for (i, &n) in got.iter().enumerate() {
+            assert_eq!(n, 1, "bucket {i} got {n}, want one sample");
+        }
     }
 }

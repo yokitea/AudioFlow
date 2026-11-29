@@ -5,3 +5,5 @@ Cargo.lock.bak
 /crates/app/gen/schemas/
 /crates/app/gen/schemas/*.json
 *.png.icns
+# release artifacts are built locally and uploaded with `gh release upload`, not committed
+/dist/

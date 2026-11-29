@@ -7,6 +7,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Bucket edges in microseconds, shared by the callback-lateness and IO-duration histograms.
+/// Bucket 0 is `<= 2 ms`, the last one is `> 250 ms`.
+pub const TIME_BUCKETS_US: [u64; 7] = [2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 250_000];
+pub const TIME_BUCKETS: usize = TIME_BUCKETS_US.len() + 1;
+
 /// A sample rate in hertz.
 pub type Hertz = u32;
 /// A sample-accurate position, counted in frames (1 frame = 1 sample per channel).
@@ -212,6 +217,12 @@ pub struct DeckState {
     /// File reads that outlasted the ring, i.e. storage that stalled and was heard as silence.
     pub read_slow: u32,
     pub read_slow_max_us: u64,
+    /// Callback lateness distribution, bucketed by `TIME_BUCKETS_US`, cumulative for this reel.
+    pub cb_hist: [u32; TIME_BUCKETS],
+    /// Audio callbacks observed since this reel was loaded. Gives the buckets a denominator.
+    pub cb_total: u64,
+    /// File IO duration distribution on the same bucket edges.
+    pub io_hist: [u32; TIME_BUCKETS],
 }
 
 /// Facts about which processing stages the signal actually passed through. This is what

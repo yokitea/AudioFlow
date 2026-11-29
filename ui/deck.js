@@ -238,6 +238,16 @@
     }
   }
 
+  var TIME_BUCKET_LABELS = ['<=2', '2-5', '5-10', '10-20', '20-50', '50-100', '100-250', '>250'];
+  function timingBuckets(hist) {
+    if (!hist || hist.length < 2) return '';
+    var out = [];
+    for (var i = 1; i < hist.length; i++) {
+      if (hist[i] > 0) out.push(TIME_BUCKET_LABELS[i] + 'ms:' + hist[i]);
+    }
+    return out.join(' ');
+  }
+
   // The path strip is the honest version of a "bit perfect" badge: each block lights only if a
   // sample actually passed through it this second, so an all-dark row between DECODE and DAC is
   // the claim being demonstrated rather than asserted.
@@ -283,6 +293,23 @@
     if (d.underrun_frames > 0) {
       els.pathTail.textContent += ' \u00b7 lost ' + Math.round(d.underrun_frames / (f.device_rate || 1) * 100) / 100 + ' s';
     }
+    // The ring running dry and the audio thread missing its period are different faults and need
+    // different names on the deck. Both used to live only in a log the listener never opens,
+    // which is how a scheduling problem got blamed on the disc.
+    if (d.cb_late > 0) {
+      els.pathTail.textContent += ' \u00b7 device late ' + d.cb_late + ' (max '
+        + Math.round(d.cb_late_max_us / 1000) + ' ms)';
+    }
+    if (d.read_slow > 0) {
+      els.pathTail.textContent += ' \u00b7 slow IO ' + d.read_slow + ' (max '
+        + Math.round(d.read_slow_max_us / 1000) + ' ms)';
+    }
+    // The thresholds above only see gross faults. A deck can be 10 ms late on every callback,
+    // or do a run of 40 ms reads, and still show zero in both counters — the buckets say it.
+    var jitter = timingBuckets(d.cb_hist);
+    var reads = timingBuckets(d.io_hist);
+    if (jitter) els.pathTail.textContent += ' \u00b7 jitter ' + jitter;
+    if (reads) els.pathTail.textContent += ' \u00b7 reads ' + reads;
   }
 
   var lastT = performance.now();

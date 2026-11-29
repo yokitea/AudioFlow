@@ -16,6 +16,7 @@ mod engine_thread;
 use engine_thread::{EngineHandle, EngineProxy, Req, Resp};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
+use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, State};
 
 use audioflow_engine::model::{DeckState, EngineConfig, Meters};
@@ -268,6 +269,25 @@ fn main() {
     .init();
 
     tauri::Builder::default()
+        // One top-level menu and no File/Edit/View/Window/Help: the deck has no text editing,
+        // no documents and no windows to manage, so those menus only get in the way. The app
+        // menu keeps the macOS-native items (About, Hide, Quit) so the window still behaves like
+        // a normal citizen without cluttering the menu bar.
+        .menu(|app| {
+            let about = PredefinedMenuItem::about(app, Some("About AudioFlow"), None)?;
+            let hide = PredefinedMenuItem::hide(app, None)?;
+            let hide_others = PredefinedMenuItem::hide_others(app, None)?;
+            let show_all = PredefinedMenuItem::show_all(app, None)?;
+            let sep = PredefinedMenuItem::separator(app)?;
+            let quit = PredefinedMenuItem::quit(app, None)?;
+            let app_menu = Submenu::with_items(
+                app,
+                "AudioFlow",
+                true,
+                &[&about, &hide, &hide_others, &show_all, &sep, &quit],
+            )?;
+            Menu::with_items(app, &[&app_menu])
+        })
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             engine: Mutex::new(None),

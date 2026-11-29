@@ -17,7 +17,7 @@ use crate::meter::{MeterBank, MeterCells};
 use crate::model::{
     volume_db_clamped, DeckState, EngineConfig, Hertz, Meters, PipelineFacts, TrackInfo, Transport,
 };
-use crate::pipeline::{self, Cmd, FeedStatus, Feeder};
+use crate::pipeline::{self, Cmd, FeedStatus, Feeder, AHEAD_MS, BLOCK_FRAMES};
 
 pub struct Player {
     devices: Devices,
@@ -220,8 +220,13 @@ impl Player {
             }
         }
 
-        let cap = pipeline::ring_capacity(plan.rate, self.config.buffer_ms);
-        let ring = pipeline::RingHandles::new(dch, cap);
+        // The ring has to hold the whole read-ahead, not just one device buffer. Hand-over and
+        // file IO live on the same feeder thread: a 600 ms read stops hand-over for 600 ms, and a
+        // 250 ms ring runs dry in the middle of it — the twelve seconds decoded into RAM sat in
+        // a separate Vec that the callback could not reach. Sizing the ring to AHEAD_MS puts the
+        // reserve where the DAC can actually take it, so a stalled disc costs nothing audible.
+        let cap_frames = (plan.rate as u64 * AHEAD_MS / 1000 + BLOCK_FRAMES as u64 * 2) as usize;
+        let ring = pipeline::RingHandles::new(dch, cap_frames);
         let pipeline::RingHandles {
             tx: ring_tx,
             rx: ring_rx,
@@ -528,6 +533,9 @@ impl Player {
             cb_late_max_us: st.cb_late_max_us.load(Ordering::Relaxed),
             read_slow: st.read_slow.load(Ordering::Relaxed),
             read_slow_max_us: st.read_slow_max_us.load(Ordering::Relaxed),
+            cb_hist: st.cb_hist.snapshot(),
+            cb_total: st.cb_total.load(Ordering::Relaxed),
+            io_hist: st.io_hist.snapshot(),
         }
     }
 
@@ -538,6 +546,26 @@ impl Player {
                 if let Some(st) = self.status.as_ref() {
                     m.gain_reduction_db = f32::from_bits(st.limiter_red_db.load(Ordering::Relaxed));
                     m.caught_peaks = st.caught_peaks.load(Ordering::Relaxed);
+                    // The cells keep the last level the callback drove them with. On a stopped
+                    // deck that is a lie: the needles sit frozen while nothing is coming out.
+                    // `reset_meters` only owns the limiter fields, so the silence is applied here.
+                    if st.transport() == Transport::Stopped {
+                        for v in [
+                            &mut m.vu_l,
+                            &mut m.vu_r,
+                            &mut m.ppm_l,
+                            &mut m.ppm_r,
+                            &mut m.peak_l,
+                            &mut m.peak_r,
+                            &mut m.true_peak_l,
+                            &mut m.true_peak_r,
+                            &mut m.block_peak_l,
+                            &mut m.block_peak_r,
+                        ] {
+                            *v = -144.0;
+                        }
+                        m.over = false;
+                    }
                 }
                 m
             }
@@ -729,6 +757,12 @@ struct Callback {
     scr: Vec<f32>,
     last: std::time::Instant,
     first: bool,
+    /// Last flush generation this callback has acted on. Owned by the audio thread, so the
+    /// handshake needs no lock and no extra atomic round trip on the normal path.
+    flush_gen: u64,
+    /// Transport state at the previous callback. Used to restart the lateness clock on PLAY, so a
+    /// pause of five seconds is not reported as a five-second late callback.
+    was_playing: bool,
 }
 
 impl Callback {
@@ -738,6 +772,8 @@ impl Callback {
             scr: Vec::new(),
             last: std::time::Instant::now(),
             first: true,
+            flush_gen: 0,
+            was_playing: false,
         }
     }
 }
@@ -761,12 +797,28 @@ fn callback<T>(
     let expected_us = need as u64 * 1_000_000 / rate;
     let delta_us = now.duration_since(cb.last).as_micros() as u64;
     cb.last = now;
+    // No callbacks arrive while the deck is paused or seeking. The first one after playback
+    // resumes would otherwise be timed against a clock from before the pause and logged as a
+    // multi-second "device late" stall that never happened.
+    let transport = st.transport();
+    if cb.was_playing != (transport == Transport::Playing) {
+        cb.first = true;
+        cb.was_playing = transport == Transport::Playing;
+    }
     if cb.first {
         cb.first = false;
-    } else if delta_us > expected_us + 50_000 {
-        st.cb_late.fetch_add(1, Ordering::Relaxed);
-        st.cb_late_max_us
-            .fetch_max(delta_us - expected_us, Ordering::Relaxed);
+    } else {
+        // How far past its own period this callback arrived. The 50 ms threshold never saw a
+        // deck that is consistently a few milliseconds late, and that jitter is exactly what
+        // becomes an audible catch-up gap. Two relaxed atomic adds on the audio path: no lock,
+        // no allocation, and a distribution the UI can read at its own pace.
+        let lateness_us = delta_us.saturating_sub(expected_us);
+        st.cb_hist.record(lateness_us);
+        st.cb_total.fetch_add(1, Ordering::Relaxed);
+        if lateness_us > 50_000 {
+            st.cb_late.fetch_add(1, Ordering::Relaxed);
+            st.cb_late_max_us.fetch_max(lateness_us, Ordering::Relaxed);
+        }
     }
     // default output is silence, so any path that stops early leaves no stale sample behind
     for v in data.iter_mut() {
@@ -775,26 +827,26 @@ fn callback<T>(
     if need == 0 {
         return;
     }
-    let t = st.transport();
+    let t = transport;
     if t == Transport::Stopped || t == Transport::Paused {
         return;
     }
 
     let mut consumed = st.seq_consumed.load(Ordering::Relaxed);
-    let barrier = st.barrier.load(Ordering::Relaxed);
-    let mut at = 0usize;
+    let at = 0usize;
 
-    // --- seek drain: throw away what the old position queued, output silence -----------------
-    if consumed < barrier {
-        let want = ((barrier - consumed).min(need as u64) as usize) * ch;
-        if want > 0 {
-            cb.scr.resize(want, 0.0);
-            let (got, _) = cons.pop_partial_slice(&mut cb.scr[..want]);
-            let frames = got.len() / ch;
-            consumed += frames as u64;
-            at = frames;
-        }
+    // --- seek flush: throw the whole old ring away in one callback -------------------------
+    // Draining the old position at the device's pace used to mute the deck for up to a full ring
+    // (~370 ms at the default 250 ms buffer) on every seek, and the underrun counter could not
+    // see any of it because the early return happened before the accounting. Discarding is not
+    // playback: it is one bounded memcpy, so it belongs in a single callback.
+    let gen = st.flush_seq.load(Ordering::Relaxed);
+    if gen != cb.flush_gen {
+        consumed += pipeline::discard_ring(cons, &mut cb.scr, ch);
         st.seq_consumed.store(consumed, Ordering::Relaxed);
+        st.flushed_seq.store(gen, Ordering::Relaxed);
+        cb.flush_gen = gen;
+        st.rewarm.store(true, Ordering::Relaxed);
     }
 
     // --- normal fill -------------------------------------------------------------------------
@@ -825,8 +877,11 @@ fn callback<T>(
     }
 
     // --- bookkeeping + meters on exactly what left the deck ----------------------------------
+    // `seq_consumed` is a ring cursor, not a wall-clock: advancing it by the frames we *wanted*
+    // made `lookahead_frames()` under-report the ring after every short read, and disagreed with
+    // the consumers in the engine tests. Only frames actually popped move it.
     st.seq_consumed
-        .store(consumed + frames as u64, Ordering::Relaxed);
+        .store(consumed + real as u64, Ordering::Relaxed);
     // Only real audio moves the tape counter; an underrun stalls it, which is the honest reading.
     st.pos.fetch_add(real as u64, Ordering::Relaxed);
     let dt = frames as f32 / st.device_rate.load(Ordering::Relaxed).max(1) as f32;
@@ -837,4 +892,119 @@ fn callback<T>(
         f32::from_bits(st.limiter_red_db.load(Ordering::Relaxed)),
         0,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pipeline::RingHandles;
+
+    /// The regression the flush handshake fixes. A seek used to drain `barrier - consumed`
+    /// frames at the device's pace: with a 4096-frame ring that is eight silent periods before
+    /// the new position can be heard, and the underrun counter stayed at zero because the
+    /// callback returned before its accounting. Discarding the whole ring in one callback must
+    /// cost exactly one period instead.
+    #[test]
+    fn a_seek_costs_one_callback_period_not_a_whole_ring() {
+        const CH: usize = 2;
+        const RATE: u32 = 44_100;
+        const NEED: usize = 512; // ~11.6 ms at 44.1 kHz
+
+        let RingHandles { mut tx, mut rx, .. } = RingHandles::new(CH, 4096);
+        let st = FeedStatus::new();
+        st.set_transport(Transport::Playing);
+        st.device_rate.store(RATE, Ordering::Relaxed);
+
+        // Audio from before the seek fills the ring.
+        let old = vec![0.5f32; NEED * 8 * CH];
+        let written = pipeline::write_ring(&mut tx, &old, CH);
+        assert_eq!(
+            written,
+            NEED * 8,
+            "the ring must be full for this to mean anything"
+        );
+        st.seq_written.store(written as u64, Ordering::Relaxed);
+
+        // Feeder raises the flush and waits. The callback drains the old ring in one go.
+        st.flush_seq.fetch_add(1, Ordering::Relaxed);
+        let mut cb = Callback::new();
+        let mut bank = MeterBank::new(CH, RATE);
+        let mut data = vec![0.0f32; NEED * CH];
+        callback::<f32>(&mut data, CH, &mut rx, &mut cb, &mut bank, &st);
+
+        assert_eq!(
+            st.flushed_seq.load(Ordering::Relaxed),
+            1,
+            "the callback must acknowledge"
+        );
+        assert_eq!(
+            st.seq_consumed.load(Ordering::Relaxed),
+            written as u64,
+            "every discarded frame must still advance the ring cursor"
+        );
+        assert!(
+            data.iter().all(|&v| v == 0.0),
+            "the flush callback must not emit discarded audio"
+        );
+        assert_eq!(
+            st.underrun_frames.load(Ordering::Relaxed),
+            0,
+            "a deliberate seek is not a dropout"
+        );
+
+        // The feeder writes the target position into the empty ring. The very next period carries
+        // it — no eight-period wait, no "lost" seconds on the deck.
+        let new = vec![-0.5f32; NEED * CH];
+        assert_eq!(pipeline::write_ring(&mut tx, &new, CH), NEED);
+        st.seq_written.store(
+            st.seq_written.load(Ordering::Relaxed) + NEED as u64,
+            Ordering::Relaxed,
+        );
+        let mut data2 = vec![0.0f32; NEED * CH];
+        callback::<f32>(&mut data2, CH, &mut rx, &mut cb, &mut bank, &st);
+        assert!(
+            data2.iter().all(|&v| v == -0.5),
+            "music must resume on the period after the flush, got {:?}",
+            &data2[..4]
+        );
+    }
+
+    /// The blind spot this histogram closes: a callback 12 ms late is audible jitter, but the
+    /// old `cb_late` counter only moves past 50 ms. The deck used to report a clean run while
+    /// the listener heard a catch-up gap.
+    #[test]
+    fn callback_histogram_catches_jitter_below_the_old_threshold() {
+        const CH: usize = 2;
+        const RATE: u32 = 44_100;
+        const NEED: usize = 512;
+
+        let RingHandles {
+            tx: _tx, mut rx, ..
+        } = RingHandles::new(CH, 4096);
+        let st = FeedStatus::new();
+        st.set_transport(Transport::Playing);
+        st.device_rate.store(RATE, Ordering::Relaxed);
+
+        let mut cb = Callback::new();
+        cb.first = false;
+        cb.was_playing = true;
+        let expected_us = NEED as u64 * 1_000_000 / RATE as u64;
+        cb.last =
+            std::time::Instant::now() - std::time::Duration::from_micros(expected_us + 12_000);
+        let mut bank = MeterBank::new(CH, RATE);
+        let mut data = vec![0.0f32; NEED * CH];
+        callback::<f32>(&mut data, CH, &mut rx, &mut cb, &mut bank, &st);
+
+        assert_eq!(
+            st.cb_hist.snapshot()[3],
+            1,
+            "12 ms lateness must land in the 10-20 ms bucket"
+        );
+        assert_eq!(st.cb_total.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            st.cb_late.load(Ordering::Relaxed),
+            0,
+            "the old threshold still cannot see this"
+        );
+    }
 }

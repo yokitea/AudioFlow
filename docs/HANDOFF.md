@@ -4,6 +4,17 @@ Catatan serah-terima buat siapa pun (termasuk aku sendiri enam bulan lagi) yang 
 fitur. Isinya: di mana kodenya, aturan yang jangan dilanggar, cara verifikasi di deck beneran, dan
 jebakan yang sudah makan waktu. Ditulis 29 Nov 2026, di commit `1935ade`, rilis `v0.1.0`.
 
+> **Update audit 29 Nov 2026:** seek tidak lagi membuang frame lama secara realtime. Feeder naikkan
+> `flush_seq`, callback membuang seluruh isi ring dalam satu callback lalu meng-ack lewat
+> `flushed_seq`; feeder baru menulis setelah ack. Jeda seek turun dari ~370 ms (satu ring) jadi satu
+> perioda callback (~12 ms), dan tidak lagi tersembunyi dari counter. `seq_consumed` sekarang
+> benar-benar cursor ring (maju sejumlah frame yang benar-benar di-pop). `read_slow` menghitung stall
+> >80 ms walaupun log tetap hanya untuk >250 ms; `cb_late` dan `read_slow` juga tampil di deck.
+> Ditambah histogram 8 bucket (<=2/2-5/5-10/10-20/20-50/50-100/100-250/>250 ms) untuk lateness
+> callback **dan** durasi IO — lock-free, dua atomic add di audio path. Ringkasan histogram ke log
+> maksimal sekali per detik kalau bucket di atas jitter normal bergerak, dan tampil sebagai
+> `jitter`/`reads` di path strip. Jarum VU sudah balik ke -144 dB saat STOP.
+
 ## Status
 
 - Aplikasi jalan: decode → [resample] → [trim] → [volume] → true-peak guard → ring → DAC, bit
@@ -128,6 +139,16 @@ screencapture -x -R0,25,1180,820 /tmp/shot.png
   `Transport::Playing`. Sekarang transport hanya milik `Player`.
 - **Dobel klik = dua `load_reel`.** Satu klik nama lagu dulu selalu membongkar stream. Sekarang
   `playTrack` melakukan dedupe 400 ms (per album + index) dan seek langsung kalau reel sudah ada.
+- **Read-ahead di Vec nggak nolong kalau IO nge-blok.** Hand-over Vec→ring dan `read_frames()` ada
+  di thread yang sama. Read 611 ms menghentikan hand-over 611 ms, dan ring 250 ms kering sebelum
+  decoder balik — jadi 12 detik audio di RAM sama sekali nggak bisa dijangkau DAC. Sekarang ring
+  disesuai `AHEAD_MS`, jadi yang nunggu di RAM benar-benar ada di jalur DAC. Gejalanya: `lost 0.49 s`
+  dengan `slow IO 3 (max 611 ms)`, bukan `device late`.
+- **Seek menyisipkan diam satu ring penuh.** Barrier lama menguras ring mengikuti kecepatan DAC —
+  ~370 ms pada buffer default 250 ms — tepat di setiap klik lagu/NEXT/PLAY-dari-STOP, dan counter
+  underrun tidak pernah melihatnya (`return` terjadi sebelum akunting). Sekarang protokol flush
+  generasi: callback membuang seluruh ring sekaligus, feeder menunggu ack sebelum menulis. Biaya
+  seek = satu perioda callback. Dijaga test `a_seek_costs_one_callback_period_not_a_whole_ring`.
 - **CUE `MM:SS:FF` itu sektor CD (75/detik), bukan frame.** Versi pertama selalu memutar track 1.
 - **Reserve read-ahead bisa lepas kendali** kalau menunggu ruang dilakukan setelah decode: decoder
   lari 20x lebih cepat dari device. Batasnya harus dicek dengan `queued >= ahead_frames`.
@@ -136,14 +157,23 @@ screencapture -x -R0,25,1180,820 /tmp/shot.png
 
 ## Yang masih terbuka
 
-- **Jarum VU memegang nilai terakhir setelah STOP.** `reset_meters()` hanya membersihkan sel
-  limiter; `Player::meters()` masih membaca sel VU. Calon perbaikan: kembalikan -144 dB kalau
-  `transport == Stopped`.
+- ~~**Jarum VU memegang nilai terakhir setelah STOP.**~~ **Fixed.** `Player::meters()` sekarang
+  mengembalikan -144 dB untuk semua skala kalau `transport == Stopped`.
 - **Stall baca di `/Volumes/GUDANG`** (NTFS via Tuxera, HDD 2,7 TB, 92% penuh): 400–600 ms, pernah
-  10,3 detik. Bukan bug kode; read-ahead 12 detik yang menutupinya. Di SSD internal nol.
+  10,3 detik. Read-ahead 12 detik menutupinya *setelah* penuh — jadi tidak menutup startup dan
+  beberapa detik pertama setelah seek. Diagnosa lama juga buta: `read_slow` dulu hanya menghitung
+  IO >250 ms dan `cb_late` hanya callback >50 ms terlambat, sementara keduanya tidak ditampilkan di
+  deck. Sekarang stall >80 ms dihitung dan kedua counter kelihatan di path strip. Kalau keduanya
+  nol tapi masih tersendat, lihat bucket `jitter`/`reads` di deck (atau baris `timing` di log):
+  itu yang bakal nunjukin cluster 10–50 ms yang dulu nggak pernah tercatat. Bukan langsung
+  menyalahkan disc.
 - **Belum notarized.** DMG x64 tidak di-sign (`codesign` kosong), arm64 cuma linker-signed adhoc,
   jadi kalau didownload lewat browser perlu klik kanan → Open. Kalau mau rapi: Developer ID +
   notarization di CI.
+  - Jalur lokal tanpa Developer ID: `dist/AudioFlow_0.1.0_installer.pkg` minta password lewat
+    Installer, lalu `postinstall` (root) menghapus `com.apple.quarantine` dari `/Applications/AudioFlow.app`.
+    `spctl --add` **sudah tidak didukung di macOS 15** (`no longer supported`), jadi jangan pakai itu.
+    `dist/AudioFlow_0.1.0_x64_adhoc.dmg` + `dist/README.txt` ada sebagai alternatif.
 - **DMG macOS dibangun lokal**, bukan di CI, karena butuh dua target. Kalau mau otomatis, tambah
   job macOS dengan `rustup target add` untuk keduanya.
 - **Peringatan library**: `The Art of Tea.cue` menunjuk `01 Nightmoves.wav` yang tidak ada; parser

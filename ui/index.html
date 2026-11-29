@@ -104,19 +104,21 @@
 
       <!-- what the samples actually went through on the way out -->
       <div class="path" id="pathStrip" title="stages the current stream passes through">
-        <span class="phead">SIGNAL PATH</span>
-        <span class="stage" id="stDecode">DECODE</span>
-        <span class="arrow">▸</span>
-        <span class="stage" id="stSrc">SRC</span>
-        <span class="arrow">▸</span>
-        <span class="stage" id="stTrim">TRIM</span>
-        <span class="arrow">▸</span>
-        <span class="stage" id="stGuard">GUARD</span>
-        <span class="arrow">▸</span>
-        <span class="stage" id="stFold">FOLD</span>
-        <span class="arrow">▸</span>
-        <span class="stage" id="stOut">DAC</span>
-        <span class="pathtail" id="pathTail">idle</span>
+        <div class="pathrow">
+          <span class="phead">SIGNAL PATH</span>
+          <span class="stage" id="stDecode">DECODE</span>
+          <span class="arrow">▸</span>
+          <span class="stage" id="stSrc">SRC</span>
+          <span class="arrow">▸</span>
+          <span class="stage" id="stTrim">TRIM</span>
+          <span class="arrow">▸</span>
+          <span class="stage" id="stGuard">GUARD</span>
+          <span class="arrow">▸</span>
+          <span class="stage" id="stFold">FOLD</span>
+          <span class="arrow">▸</span>
+          <span class="stage" id="stOut">DAC</span>
+        </div>
+        <div class="pathtail" id="pathTail">idle</div>
       </div>
 
     <!-- transport -->

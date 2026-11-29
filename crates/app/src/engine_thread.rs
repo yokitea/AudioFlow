@@ -21,7 +21,7 @@ use tauri::Emitter;
 
 use audioflow_engine::device::DeviceInfo;
 use audioflow_engine::library::{album, Reel};
-use audioflow_engine::model::{DeckState, EngineConfig, Meters, TrackInfo};
+use audioflow_engine::model::{DeckState, EngineConfig, Meters, TrackInfo, TIME_BUCKETS};
 use audioflow_engine::Player;
 
 pub enum Req {
@@ -162,6 +162,12 @@ fn engine_main(app: tauri::AppHandle, rx: Receiver<Packet>) {
         // Shutdown is checked before dispatch so the answer can still be delivered to whoever asked
         // (the window-close handler fires it without a reply slot, which is why replies are Option).
         let last = matches!(pkt.req, Req::Shutdown);
+        // Counters live in the FeedStatus, which a new reel rebuilds from zero. The logger's
+        // high-water marks must follow, or a quiet album loaded after a bad one can never warn
+        // about its own stalls again.
+        if matches!(pkt.req, Req::Load(_)) {
+            reported.reset();
+        }
         let resp = handle(pkt.req, &mut player, &mut reels);
         if let Resp::State(state, _) = &resp {
             reported.report(state);
@@ -176,17 +182,25 @@ fn engine_main(app: tauri::AppHandle, rx: Receiver<Packet>) {
     player.shutdown();
 }
 
-/// Two stalls the engine can measure but cannot fix: the OS not waking the audio thread, and
+/// Timing faults the engine can measure but cannot fix: the OS not waking the audio thread, and
 /// storage answering slower than the ring lasts. Both are heard as "the deck glitched", so the log
-/// names whichever one actually happened instead of leaving the listener to guess — and it stays
-/// quiet when neither does.
+/// names whichever one actually happened. The single thresholds still name the gross faults; the
+/// histograms catch the deck that is a few milliseconds late on every callback, or has a cluster
+/// of moderate reads, which used to look perfectly healthy in every counter.
 #[derive(Default)]
 struct Stalls {
     late: u32,
     slow: u32,
+    cb_hist: [u32; TIME_BUCKETS],
+    io_hist: [u32; TIME_BUCKETS],
+    last_log: Option<std::time::Instant>,
 }
 
 impl Stalls {
+    fn reset(&mut self) {
+        *self = Stalls::default();
+    }
+
     fn report(&mut self, d: &DeckState) {
         if d.cb_late > self.late {
             self.late = d.cb_late;
@@ -204,6 +218,36 @@ impl Stalls {
                 d.read_slow_max_us / 1000
             );
         }
+
+        // The snapshot poll runs ~30 Hz. Logging on every bucket change would flood the file,
+        // so publish a distribution at most once a second and only when a bucket above normal
+        // jitter moved. Bucket 0 grows on every healthy callback and says nothing.
+        let now = std::time::Instant::now();
+        if self
+            .last_log
+            .map(|t| t.elapsed() < std::time::Duration::from_secs(1))
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let moved = |cur: &[u32; TIME_BUCKETS], old: &[u32; TIME_BUCKETS]| {
+            cur.iter()
+                .skip(1)
+                .zip(old.iter().skip(1))
+                .any(|(c, o)| c > o)
+        };
+        if moved(&d.cb_hist, &self.cb_hist) || moved(&d.io_hist, &self.io_hist) {
+            log::warn!(
+                "timing over {} callbacks: lateness {:?}, IO {:?} (buckets <=2, 2-5, 5-10, \
+                 10-20, 20-50, 50-100, 100-250, >250 ms)",
+                d.cb_total,
+                d.cb_hist,
+                d.io_hist
+            );
+        }
+        self.cb_hist = d.cb_hist;
+        self.io_hist = d.io_hist;
+        self.last_log = Some(now);
     }
 }
 

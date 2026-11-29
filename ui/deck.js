@@ -943,6 +943,10 @@
       if (p.state === 'error') {
         els.scanInfo.textContent = 'could not read a folder';
         toast((p.folder || '') + ': ' + (p.error || 'folder unreadable'), true);
+      } else if (p.state === 'skipped') {
+        // Informational, not an error: the album is still on the shelf, just without the files
+        // this build cannot decode. The note comes from the scanner so the wording stays honest.
+        toast((p.folder || '') + ': ' + (p.note || 'some files were skipped'), false);
       }
     });
     T.event.listen('audioflow://fatal', function (ev) {

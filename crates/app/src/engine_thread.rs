@@ -341,6 +341,17 @@ fn start_shelf(app: tauri::AppHandle, tx: Sender<Packet>, dirs: Vec<String>) {
                     let n: usize = v.iter().map(|r| r.tracks.len()).sum();
                     println!("  {d}: {} reel(s), {n} tracks", v.len());
                     all.append(&mut v);
+                    // A mixed folder is a valid album, so it must not raise an error. But silently
+                    // dropping its WavPack/APE tracks is still worth one line on the deck: the
+                    // listener can then convert those files instead of wondering where they went.
+                    if let Some(note) =
+                        audioflow_engine::library::undecodable_note(std::path::Path::new(d))
+                    {
+                        let _ = app.emit(
+                            "audioflow://scan",
+                            serde_json::json!({"state": "skipped", "folder": d, "note": note}),
+                        );
+                    }
                 }
                 Err(e) => {
                     let _ = app.emit(

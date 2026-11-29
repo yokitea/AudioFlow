@@ -178,6 +178,11 @@ screencapture -x -R0,25,1180,820 /tmp/shot.png
   job macOS dengan `rustup target add` untuk keduanya.
 - **Peringatan library**: `The Art of Tea.cue` menunjuk `01 Nightmoves.wav` yang tidak ada; parser
   memperingatkan dan jatuh ke file yang ada.
+- **Codec yang belum ada**: WavPack (`.wv`), Monkey's Audio (`.ape`), Opus (`.opus`), CAF (`.caf`),
+  FLAC-in-Ogg. `ACCEPTED` dulu mencantumkan `wv`/`opus`/`caf`, jadi file itu muncul sebagai reel
+  lalu gagal di klik pertama. Sekarang dibuang dari `ACCEPTED`; folder yang isinya cuma format itu
+  dapat penjelasan lewat error `audioflow://scan`, folder campuran dapat event `state: "skipped"`
+  yang ditampilkan sebagai note di deck. Dijaga test `tests/scan_formats.rs`.
 - Cakupan test UI: tidak ada. Semua verifikasi UI manual (lihat bagian di atas).
 
 ## Kalau mau nambah fitur

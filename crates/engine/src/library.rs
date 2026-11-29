@@ -18,11 +18,66 @@ use crate::decoder;
 use crate::error::{EngineError, Result};
 use crate::model::{BitDepth, Codec, FrameRange, Hertz, TrackInfo};
 
-/// Extensions the engine can decode. Case-insensitive.
+/// Extensions the engine can actually decode. Case-insensitive.
+///
+/// `opus`, `wv` and `caf` used to be here even though this build has no Opus feature, no WavPack
+/// decoder and no CAF reader. They showed up as playable reels and then failed on the first click —
+/// worse than not offering them at all. They now live in `UNDECODABLE` instead, where the shelf can
+/// explain why a folder did not turn into an album.
 pub const ACCEPTED: &[&str] = &[
-    "flac", "wav", "wave", "aif", "aiff", "aifc", "caf", "alac", "m4a", "mp4", "mp3", "mp2", "aac",
-    "ogg", "oga", "opus", "wv", "dsf", "dff", "dif",
+    "flac", "wav", "wave", "aif", "aiff", "aifc", "alac", "m4a", "mp4", "mp3", "mp2", "aac", "ogg",
+    "oga", "dsf", "dff", "dif",
 ];
+
+/// Audio extensions that look familiar but cannot be decoded here. The reason strings are shown
+/// to the listener by `unplayable_note`, not just written to a log.
+const UNDECODABLE: &[(&str, &str)] = &[
+    ("wv", "WavPack has no decoder in this build"),
+    ("ape", "Monkey's Audio has no decoder in this build"),
+    ("opus", "Opus is not compiled into this build of symphonia"),
+    ("caf", "CAF is not compiled into this build of symphonia"),
+];
+
+/// Distinct undecodable extensions found next to playable files, so a mixed folder can say what it
+/// left out instead of silently dropping a few tracks from the shelf.
+pub fn undecodable_note(dir: &Path) -> Option<String> {
+    let found = undecodable_in(dir);
+    if found.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = found
+        .iter()
+        .map(|ext| {
+            let why = UNDECODABLE
+                .iter()
+                .find(|(x, _)| *x == ext)
+                .map(|(_, w)| *w)
+                .unwrap_or("unsupported here");
+            format!(".{ext} ({why})")
+        })
+        .collect();
+    Some(format!("skipped {}", parts.join(", ")))
+}
+
+fn undecodable_in(dir: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let Some(ext) = e
+                .path()
+                .extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.to_ascii_lowercase())
+            else {
+                continue;
+            };
+            if UNDECODABLE.iter().any(|(x, _)| *x == ext) && !found.contains(&ext) {
+                found.push(ext);
+            }
+        }
+    }
+    found
+}
 
 fn accepted(path: &Path) -> bool {
     path.extension()
@@ -173,13 +228,10 @@ fn guess_codec(path: &Path) -> Codec {
         .as_deref()
     {
         Some("flac") => Codec::Flac,
-        Some("wav") | Some("wave") | Some("aif") | Some("aiff") | Some("aifc") | Some("caf") => {
-            Codec::Pcm
-        }
+        Some("wav") | Some("wave") | Some("aif") | Some("aiff") | Some("aifc") => Codec::Pcm,
         Some("m4a") | Some("mp4") | Some("aac") => Codec::Aac,
         Some("mp3") | Some("mp2") => Codec::Mp3,
         Some("ogg") | Some("oga") => Codec::Vorbis,
-        Some("opus") => Codec::Opus,
         _ => Codec::Other,
     }
 }
@@ -328,7 +380,7 @@ fn unplayable_note(dir: &Path) -> Option<String> {
     } else if names.iter().any(|e| e == "dsf") {
         Some("DSF files present but their headers could not be read".into())
     } else {
-        None
+        undecodable_note(dir).map(|n| format!("{n}; convert to FLAC to add this folder"))
     }
 }
 

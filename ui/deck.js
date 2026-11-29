@@ -470,7 +470,8 @@
     var r = state.reels[state.album];
     if (!r) return;
     var now = Date.now();
-    if (i === playTrack.at_i && now - playTrack.at_ms < 400) return;
+    if (state.album === playTrack.at_album && i === playTrack.at_i && now - playTrack.at_ms < 400) return;
+    playTrack.at_album = state.album;
     playTrack.at_i = i;
     playTrack.at_ms = now;
     var dir = r.dir || '';

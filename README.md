@@ -75,11 +75,13 @@ runners when a `v*` tag is pushed, uploads every installer as a run artifact, an
 into a draft release; a manual `workflow_dispatch` builds the installers without tagging, for a
 check first.
 
-No bundle is signed. macOS therefore needs **right-click → Open** (or
-`xattr -dr com.apple.quarantine /Applications/AudioFlow.app`) the first time, Windows shows
-SmartScreen until a code-signing certificate is set up, and Linux just needs `chmod +x` on the
+No bundle is signed with an identity. On Apple Silicon the Mach-O still carries the linker's
+ad-hoc signature (`flags=adhoc,linker-signed`), which is what macOS requires before it will run a
+binary at all, but it is not notarised: the first launch of a downloaded copy needs
+**right-click → Open** (or `xattr -dr com.apple.quarantine /Applications/AudioFlow.app`). Windows
+shows SmartScreen until a code-signing certificate exists, and Linux just needs `chmod +x` on the
 AppImage plus `libfuse2`. Signing is a certificate problem, not a build problem: add a Developer ID
-and `APPLE_SIGNING_IDENTITY` (and notarisation) or a Windows certificate, and the same jobs sign
+with `APPLE_SIGNING_IDENTITY` (and notarisation) or a Windows certificate, and the same jobs sign
 without changes.
 
 ## Cue sheets

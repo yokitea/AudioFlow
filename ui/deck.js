@@ -341,6 +341,9 @@
     state.reels.forEach(function (r, i) {
       var li = document.createElement('li');
       li.className = 'album' + (i === state.album ? ' sel' : '');
+      // The column is ~130 px wide, so album names are cut short on purpose; the tooltip is where
+      // the rest of the name and the folder live.
+      li.title = (r.album || 'untitled') + '\n' + (r.dir || '');
       var title = document.createElement('span');
       title.className = 'nm';
       title.textContent = r.album || 'untitled';
@@ -372,10 +375,15 @@
         ev.stopPropagation();
         removeFromShelf(i);
       });
+      // The × rides on the title line: the metadata line below already runs out of room at this
+      // panel width, and a delete affordance pushed past the right edge is not an affordance.
+      var head = document.createElement('span');
+      head.className = 'head';
+      head.appendChild(title);
+      head.appendChild(rm);
       line.appendChild(sub);
       line.appendChild(mt);
-      line.appendChild(rm);
-      li.appendChild(title);
+      li.appendChild(head);
       li.appendChild(line);
       li.addEventListener('click', function () { selectAlbum(i); });
       els.albumList.appendChild(li);

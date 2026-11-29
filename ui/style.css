@@ -604,20 +604,34 @@ body {
   gap: 2px;
 }
 
+/* A 12 px glyph with 3 px of padding is a 14 px target: technically clickable, practically
+   invisible. The row's delete affordance gets a real hit box and enough contrast to be found. */
 .rm {
   appearance: none;
   border: 1px solid transparent;
   background: transparent;
-  color: #6b6157;
-  font: 12px/1 ui-monospace, Menlo, monospace;
+  color: #8d8173;
+  font: 13px/1 ui-monospace, Menlo, monospace;
   cursor: pointer;
-  padding: 0 3px;
-  margin-left: 4px;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 4px;
+  margin: -2px 0 -2px 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 3px;
 }
 .rm:hover { color: #ffd9d0; background: #4a1c16; border-color: #0a0908; }
 .list li.album > span:last-child { display: flex; justify-content: space-between; gap: 8px; width: 100%; min-width: 0; }
-.list li.album .sub { flex: 1 1 auto; min-width: 0; }
+/* The row is a flex line narrower than its own contents, and the list clips sideways. Without
+   shrink and ellipsis the metadata pushed the × past the right edge — present in the DOM, drawn
+   nowhere. Each part has to give way, in order, so the delete button keeps its box. */
+.list li.album .sub { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list li.album .mt { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.list li.album .rm { flex: 0 0 auto; }
+.list li.album > .head { display: flex; align-items: center; gap: 6px; width: 100%; min-width: 0; }
+.list li.album > .head .nm { flex: 1 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .albumitem { flex-direction: column; gap: 1px; }
 .list li.album .nm { max-width: 100%; }
 

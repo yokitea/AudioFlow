@@ -75,6 +75,10 @@ runners when a `v*` tag is pushed, uploads every installer as a run artifact, an
 into a draft release; a manual `workflow_dispatch` builds the installers without tagging, for a
 check first.
 
+The window is embedded in the binary at compile time, by a proc macro that reads `ui/`. Cargo
+cannot see those files, so `crates/app/build.rs` stamps their contents into the build environment:
+editing only the HTML/CSS/JS still relinks the shell, instead of quietly shipping the previous copy.
+
 No bundle is signed with an identity. On Apple Silicon the Mach-O still carries the linker's
 ad-hoc signature (`flags=adhoc,linker-signed`), which is what macOS requires before it will run a
 binary at all, but it is not notarised: the first launch of a downloaded copy needs

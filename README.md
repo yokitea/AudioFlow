@@ -311,6 +311,12 @@ a stated order: tape bay, padding, keys, page scroll; the dials keep their size.
   1150 px wide the shelf narrows to 340 px; below 900 it moves under the deck. The meter row never
   shrinks, so a window shorter than the deck scrolls rather than hiding the dials.
 
+## Docs
+
+`docs/HANDOFF.md` is the hand-off note: where each part lives, the invariants the engine depends on
+(transport ownership, the feeder always returning to the top of its loop), how to verify a change on
+a real deck, the traps already paid for, and what is still open.
+
 ## License
 
 MIT.

@@ -3,6 +3,8 @@ name: build
 on:
   push:
     branches: [main]
+    # A tag push is what builds the installers; `branches` alone would filter them out.
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 

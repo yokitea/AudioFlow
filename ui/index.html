@@ -141,6 +141,16 @@
           <div class="scrubhead-mark" id="scrubMark"></div>
         </div>
       </div>
+
+      <!-- The tape runs out here. It covers the scrub row instead of pushing the transport up, so
+           the faceplate does not change height between the last track and the offer. -->
+      <div class="reelend" id="reelEnd" hidden>
+        <span class="reelendtag">END OF REEL</span>
+        <span class="reelendname" id="reelEndName">—</span>
+        <button class="btn small" id="btnReplay">Replay</button>
+        <button class="btn small danger" id="btnEndClear">Clear shelf</button>
+        <span class="reelendhint">or drop another folder here</span>
+      </div>
     </div>
 
   </section>
@@ -151,6 +161,7 @@
   <aside class="side">
     <div class="sidehead">
       <button class="btn" id="btnOpen">Add albums…</button>
+      <button class="btn" id="btnClear" title="take every album off the shelf">Clear</button>
       <span class="scaninfo" id="scanInfo">no shelf yet</span>
     </div>
 
@@ -199,6 +210,9 @@
       </p>
     </div>
   </aside>
+
+  <!-- shown while a folder is dragged over the window; the drop itself is handled in deck.js -->
+  <div class="dropzone" id="dropzone" hidden><span>Drop album folders onto the deck</span></div>
 
   <div class="toast" id="toast"></div>
 </main>

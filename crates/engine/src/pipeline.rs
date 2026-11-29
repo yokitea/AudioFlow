@@ -71,6 +71,11 @@ pub struct FeedStatus {
     /// number that turns "the feed thread is too slow" into something visible: a callback rate of
     /// exactly `device_rate` looks perfectly healthy while half of it is zeros.
     pub underrun_frames: AtomicU64,
+    /// Set whenever the producer starts a stream from nothing (first play, seek, replay). The ring
+    /// is legitimately empty for the first callback or two while it refills, and counting that as
+    /// a dropout would report a deliberate jump as "lost" audio. Cleared by the callback as soon
+    /// as real samples arrive.
+    pub rewarm: AtomicBool,
     /// Frames available in the ring the last time the callback asked, so the deck can show whether
     /// the feeder is keeping ahead of the DAC instead of just keeping up.
     pub ring_fill_frames: AtomicU32,
@@ -96,6 +101,7 @@ impl FeedStatus {
             limiter_engaged: AtomicBool::new(false),
             caught_peaks: AtomicU64::new(0),
             underrun_frames: AtomicU64::new(0),
+            rewarm: AtomicBool::new(false),
             ring_fill_frames: AtomicU32::new(0),
             starts: parking_lot::Mutex::new(vec![0]),
             facts: parking_lot::Mutex::new(PipelineFacts::default()),
@@ -303,6 +309,7 @@ pub fn run(mut f: Feeder) {
                     // to the old position too, so it must not be written after the seek.
                     pending.clear();
                     status.barrier.store(seq, Ordering::Relaxed);
+                    status.rewarm.store(true, Ordering::Relaxed);
                     album = target;
                     status.pos.store(target, Ordering::Relaxed);
                     status.starts.lock().record(track, target);

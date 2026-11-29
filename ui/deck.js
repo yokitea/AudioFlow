@@ -35,6 +35,8 @@
     kRew: $('kRew'), kFwd: $('kFwd'),
     albumList: $('albumList'), trackList: $('trackList'), contFlag: $('contFlag'),
     scanInfo: $('scanInfo'), btnOpen: $('btnOpen'), btnApply: $('btnApply'),
+    btnClear: $('btnClear'), reelEnd: $('reelEnd'), reelEndName: $('reelEndName'),
+    btnReplay: $('btnReplay'), btnEndClear: $('btnEndClear'), dropzone: $('dropzone'),
     deviceSel: $('deviceSel'),
     trim: $('trim'), trimVal: $('trimVal'),
     gainKnob: $('gainKnob'), gainDial: $('gainDial'), gainVal: $('gainVal'),
@@ -57,6 +59,12 @@
     currentDevice: '',
     deviceName: '',
     shelf: [],
+    selectedDir: '',   // reel dir to keep selected across a rescan; '' means "first album"
+    wantDir: '',       // dir that must end up selected once the scan reaches it (a drop)
+    ended: false,      // end-of-reel strip currently shown
+    eofAlbum: -1,      // which album ran out; the offer dies as soon as another one is picked
+    loadedDir: '',     // folder of the reel the engine actually holds (not just what is selected)
+    prevTransport: 'Stopped',
     transport: 'Stopped',
 
     angleL: 0,
@@ -171,6 +179,26 @@
 
     els.kPlay.classList.toggle('down', playing);
     els.kPause.classList.toggle('down', state.transport === 'Paused');
+
+    // The tape ran out: offer the two things worth doing next, and keep offering them until the
+    // transport moves again. The offer belongs to the album that actually ended — picking another
+    // one, or dropping one in, retires it instead of leaving a Replay that would start the wrong
+    // reel (the engine still holds the old one until something loads another). Only computed on a
+    // transport change; this runs every frame.
+    if (state.transport !== state.prevTransport) {
+      state.prevTransport = state.transport;
+      state.eofAlbum = state.transport === 'Eof' ? state.album : -1;
+    }
+    var ended = !DEMO && state.transport === 'Eof' && state.reels.length > 0 &&
+      state.album === state.eofAlbum;
+    if (ended !== state.ended) {
+      state.ended = ended;
+      els.reelEnd.hidden = !ended;
+      if (ended) {
+        var a = state.reels[state.album];
+        els.reelEndName.textContent = a ? (a.album || 'untitled') : '';
+      }
+    }
 
     if (snap) {
       var m = snap.meters, d = snap.deck, f = d.pipeline;
@@ -364,8 +392,20 @@
 
   function selectAlbum(i) {
     state.album = i;
+    var r = state.reels[i];
+    state.selectedDir = r ? (r.dir || '') : '';
     renderAlbums();
     renderTracks();
+  }
+
+  /// Index of the reel whose folder is `dir`, or -1. The shelf and the engine are re-read together,
+  /// so a rescan can reorder the list; selection follows the folder, not the position.
+  function indexOfDir(dir) {
+    if (!dir) return -1;
+    for (var i = 0; i < state.reels.length; i++) {
+      if (state.reels[i].dir === dir) return i;
+    }
+    return -1;
   }
 
   function renderTracks() {
@@ -414,6 +454,8 @@
 
   function playTrack(i) {
     if (state.album < 0) return;
+    var r = state.reels[state.album];
+    if (r) state.loadedDir = r.dir || '';
     if (!DEMO) {
       call('load_reel', { index: state.album }).then(function () {
         return call('seek_track', { track: i, frame: 0 });
@@ -430,7 +472,20 @@
     call('transport', { which: which }).catch(function (e) { toast(String(e), true); });
   }
 
-  els.kPlay.addEventListener('click', function () { transport('play'); });
+  /// PLAY starts whatever the deck shows. Two cases need a load first: nothing was ever loaded
+  /// ("empty reel" otherwise), and the engine still holds an album that has since been replaced on
+  /// the shelf — after the end of a reel, picking another album must not replay the old one.
+  function playSelected() {
+    var d = state.snapshot && state.snapshot.deck;
+    var loaded = d && (d.track_frames_total > 0 || d.transport !== 'Stopped');
+    var stale = state.loadedDir !== state.selectedDir;
+    if (!DEMO && (!loaded || stale) && state.album >= 0 && state.reels[state.album]) {
+      playTrack(0);
+      return;
+    }
+    transport('play');
+  }
+  els.kPlay.addEventListener('click', playSelected);
   els.kPause.addEventListener('click', function () { transport('pause'); });
   els.kStop.addEventListener('click', function () { transport('stop'); });
   els.kNext.addEventListener('click', function () { transport('next'); });
@@ -467,7 +522,7 @@
 
   document.addEventListener('keydown', function (ev) {
     if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return;
-    if (ev.code === 'Space') { ev.preventDefault(); transport(state.transport === 'Playing' ? 'pause' : 'play'); }
+    if (ev.code === 'Space') { ev.preventDefault(); if (state.transport === 'Playing') transport('pause'); else playSelected(); }
     else if (ev.key === 'ArrowRight') transport('next');
     else if (ev.key === 'ArrowLeft') transport('prev');
     else if (ev.key === 's' || ev.key === 'S') transport('stop');
@@ -686,7 +741,8 @@
   function setShelf(dirs) {
     state.shelf = dirs;
     infoHome = dirs.length ? dirs.length + ' folder' + (dirs.length > 1 ? 's' : '') + ' on the shelf' : 'no shelf yet';
-    els.scanInfo.textContent = 'reading ' + dirs.length + ' folder(s) …';
+    els.scanInfo.textContent = dirs.length ? 'reading ' + dirs.length + ' folder(s) …' : 'clearing the deck …';
+    els.btnClear.hidden = dirs.length === 0;
     savePrefs();
     return call('scan_shelf', { roots: dirs })
       .then(function () { els.scanInfo.textContent = infoHome; })
@@ -713,6 +769,96 @@
     setShelf(next);
   }
 
+  /// Take every album off the shelf, stop the tape and leave the deck empty. This is the "open
+  /// something else" gesture: the shelf is one list, so clearing it is how you make room.
+  function clearShelf() {
+    if (!state.shelf.length && !state.reels.length) return;
+    if (DEMO) {
+      state.reels = [];
+      state.album = -1;
+      state.selectedDir = '';
+      renderAlbums();
+      renderTracks();
+      els.btnClear.hidden = true;
+      state.wantDir = '';
+      state.loadedDir = '';
+      toast('shelf cleared');
+      return;
+    }
+    transport('stop');
+    state.shelf = [];
+    state.album = -1;
+    state.selectedDir = '';
+    state.wantDir = '';
+    state.loadedDir = '';
+    setShelf([]);
+    toast('shelf cleared');
+  }
+
+  /// Two-step confirmation on a destructive button: the first click arms it, the second does it,
+  /// and it disarms itself after a few seconds so a stray click cannot clear the shelf later.
+  function bindDangerButton(btn, label, fn) {
+    var timer = null;
+    function disarm() {
+      if (timer) { clearTimeout(timer); timer = null; }
+      btn.dataset.armed = '';
+      btn.classList.remove('armed');
+      btn.textContent = label;
+    }
+    btn.addEventListener('click', function () {
+      if (btn.dataset.armed === '1') { disarm(); fn(); return; }
+      btn.dataset.armed = '1';
+      btn.classList.add('armed');
+      btn.textContent = 'Sure?';
+      timer = setTimeout(disarm, 3200);
+    });
+  }
+
+  // ------------------------------------------------------------------ drop a folder on the deck
+
+  /// Tauri hands over the paths of whatever was dragged in; `album_folders` turns a dropped file
+  /// into its album folder. Nothing is read here that a click could not also do.
+  function addDropped(paths) {
+    if (!paths.length) return;
+    call('album_folders', { paths: paths })
+      .then(function (dirs) {
+        if (!dirs || !dirs.length) { toast('that drop had no folder in it', true); return; }
+        var next = state.shelf.slice();
+        var fresh = 0;
+        dirs.forEach(function (d) {
+          if (next.indexOf(d) < 0) { next.push(d); fresh += 1; }
+        });
+        // open what was just dropped, once the scan gets to it
+        state.wantDir = dirs[0];
+        if (!fresh) toast('already on the shelf');
+        return setShelf(next).then(function () {
+          if (fresh) toast(fresh + ' album folder' + (fresh === 1 ? '' : 's') + ' added');
+        });
+      })
+      .catch(function (e) { toast(String(e), true); });
+  }
+
+  function showDrop(on) {
+    els.dropzone.hidden = !on;
+  }
+
+  function bindDrop() {
+    var wv = T && T.webview && typeof T.webview.getCurrentWebview === 'function'
+      ? T.webview.getCurrentWebview() : null;
+    if (!wv || typeof wv.onDragDropEvent !== 'function') return;
+    wv.onDragDropEvent(function (ev) {
+      var p = ev.payload || {};
+      if (p.type === 'enter' || p.type === 'over') { showDrop(true); return; }
+      showDrop(false);
+      if (p.type === 'drop') addDropped(p.paths || []);
+    }).catch(function (e) { toast('drag & drop unavailable: ' + e, true); });
+  }
+
+  bindDangerButton(els.btnClear, 'Clear', clearShelf);
+  bindDangerButton(els.btnEndClear, 'Clear shelf', clearShelf);
+  els.btnReplay.addEventListener('click', function () { transport('play'); });
+  bindDrop();
+
   function bindEvents() {
     if (!T || !T.event) return;
     T.event.listen('audioflow://reels', function (ev) {
@@ -721,9 +867,26 @@
       infoHome = p.albums + ' album' + (p.albums === 1 ? '' : 's') + ' · ' + p.tracks +
         ' tracks · ' + (p.seconds || 0).toFixed(2) + ' s';
       els.scanInfo.textContent = infoHome;
-      renderAlbums();
-      if (state.reels.length) selectAlbum(0);
-      toast('library ready');
+      // A rescan used to jump back to the first album, which made adding or dropping anything
+      // feel like the shelf had been thrown away. Keep the folder that was open; fall back to the
+      // first one when it is gone (removed, or a fresh drop that arrived later).
+      //
+      // The scan is progressive: one `reels` event per folder, so the album that was just dropped
+      // arrives in the last event, not the first. `wantDir` therefore survives the partial events,
+      // and only the fallback below may move the selection in the meantime.
+      var want = indexOfDir(state.wantDir);
+      var keep = indexOfDir(state.selectedDir);
+      if (state.reels.length) {
+        if (want >= 0) { state.wantDir = ''; selectAlbum(want); }
+        else if (keep >= 0) selectAlbum(keep);
+        else selectAlbum(Math.min(Math.max(state.album, 0), state.reels.length - 1));
+      } else {
+        state.album = -1;
+        state.selectedDir = '';
+        renderAlbums();
+        renderTracks();
+      }
+      els.btnClear.hidden = state.shelf.length === 0;
     });
 
     T.event.listen('audioflow://scan', function (ev) {

@@ -180,11 +180,33 @@ async fn scan_shelf(
         .lock()
         .map_err(|_| "app state lock poisoned".to_string())?;
     let h = g.as_ref().ok_or("engine thread not started")?;
-    if roots.is_empty() {
-        return Err("no folder selected".into());
-    }
+    // An empty shelf is a legitimate request: it clears the deck. Only a picker that returned
+    // nothing has to be rejected, and that call site checks `length` itself.
     h.scan(app, roots);
     Ok(())
+}
+
+/// Turn a drop of files or folders into album folders: a dropped file counts as its parent folder,
+/// because the shelf holds albums, not tracks. Duplicates are dropped in order.
+#[tauri::command]
+fn album_folders(paths: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in paths {
+        let path = std::path::Path::new(&p);
+        let dir = if path.is_dir() {
+            path.to_path_buf()
+        } else {
+            match path.parent() {
+                Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+                _ => continue,
+            }
+        };
+        let s = dir.to_string_lossy().into_owned();
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
 }
 
 #[tauri::command]
@@ -274,6 +296,7 @@ fn main() {
             load_prefs,
             default_library,
             scan_shelf,
+            album_folders,
             load_reel,
             transport,
             seek_track,
@@ -296,4 +319,33 @@ fn main() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::album_folders;
+
+    /// A dropped folder is already an album; a dropped file belongs to the folder that holds it.
+    /// Both land in the same list, once, in the order they were dropped — that list is what the
+    /// shelf is rebuilt from.
+    #[test]
+    fn dropped_paths_become_album_folders() {
+        let root = std::env::temp_dir().join(format!("audioflow-drop-{}", std::process::id()));
+        let album = root.join("Album");
+        std::fs::create_dir_all(&album).expect("temp album folder");
+        let track = album.join("01 Track.wav");
+        std::fs::write(&track, b"x").expect("temp track");
+
+        let folder = album.to_string_lossy().into_owned();
+        let file = track.to_string_lossy().into_owned();
+        let got = album_folders(vec![file.clone(), folder.clone(), file]);
+        assert_eq!(got, vec![folder]);
+
+        // A path whose parent is the filesystem root still yields a usable folder.
+        let deep = root.join("Album").join("missing.flac");
+        let got = album_folders(vec![deep.to_string_lossy().into_owned()]);
+        assert_eq!(got, vec![album.to_string_lossy().into_owned()]);
+
+        std::fs::remove_dir_all(&root).expect("cleanup");
+    }
 }

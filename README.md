@@ -135,7 +135,14 @@ is on the list, not implemented.
 
 The unit is **a folder = an album**. "Add albums…" takes a handful of folders (up to whatever you
 line up for this sitting), each becomes a reel on the shelf, click one to play it. A box-set folder
-(`CD 1` … `CD 6`) becomes one reel per disc, labelled.
+(`CD 1` … `CD 6`) becomes one reel per disc, labelled. Dragging a folder onto the window does the
+same thing without the dialog: the album joins the shelf and opens.
+
+Taking records off is equally direct: `×` on a shelf row drops that album, `Clear` empties the
+shelf, and both ask once ("Sure?") because the next click re-reads the library. The tape stops at
+the end of the last track of the reel — the scrub row gives way to **END OF REEL**, which offers
+`Replay` (back to track one, handled by the engine, not by a UI counter) and `Clear shelf` (make
+room for the next record). Nothing plays on after the last sample.
 
 Measured on real folders:
 
@@ -280,8 +287,10 @@ a stated order: tape bay, padding, keys, page scroll; the dials keep their size.
 
 ## Known limits
 
-- No playlists, shuffle, or crossfade. Gapless *within* an album is implemented; a crossfade between
-  albums would be a different feature and is deliberately absent (it would alter samples).
+- No playlists, shuffle, or crossfade. The shelf is a list of albums, not a queue: playback is one
+  reel at a time, and it stops at the end of that reel. Gapless *within* an album is implemented; a
+  crossfade between albums would be a different feature and is deliberately absent (it would alter
+  samples).
 - The shelf has no sorting or search. Ten folders is the design point; if you want more than that,
   this is the wrong tool and a jukebox is the right one.
 - Removing a folder from the shelf re-reads the rest (a few hundred milliseconds), which keeps the

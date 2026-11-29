@@ -269,6 +269,12 @@ impl Player {
             self.load_reel(&reel)?;
         }
         if let Some(st) = self.status.as_ref() {
+            // The consumer may run before the feeder has seen the seek below, and at the end of the
+            // tape the ring is already empty: without this, that first callback is counted as a
+            // dropout even though we are only restarting the stream.
+            if st.transport() != Transport::Playing {
+                st.rewarm.store(true, Ordering::Relaxed);
+            }
             match st.transport() {
                 Transport::Stopped | Transport::Eof => {
                     self.send(Cmd::Seek { track: 0, frame: 0 })?;
@@ -550,6 +556,13 @@ impl Player {
             .unwrap_or_default()
     }
 
+    /// Drop the loaded reel and go idle, without touching the device settings. Emptying the shelf
+    /// uses this: a deck with nothing on it must not answer PLAY.
+    pub fn unload(&mut self) {
+        self.shutdown();
+        self.reel.clear();
+    }
+
     /// Stop the stream and quit the feeder thread.
     pub fn shutdown(&mut self) {
         if let Some(tx) = self.tx.take() {
@@ -715,9 +728,15 @@ fn callback<T>(
     inter.resize(frames * ch, 0.0);
     let (got, _) = cons.pop_partial_slice(&mut inter[..frames * ch]);
     let real = got.len() / ch; // underrun tail is already silent
-    if real < frames {
+                               // Silence after the reel has run out is not a dropout: the feeder has nothing left to give, so
+                               // counting it would report the album's own tail as "lost" seconds for as long as the deck
+                               // sits at the end of the tape.
+    if real < frames && st.transport() != Transport::Eof && !st.rewarm.load(Ordering::Relaxed) {
         st.underrun_frames
             .fetch_add((frames - real) as u64, Ordering::Relaxed);
+    }
+    if real > 0 {
+        st.rewarm.store(false, Ordering::Relaxed);
     }
     st.ring_fill_frames
         .store((cons.slots() / ch.max(1)) as u32, Ordering::Relaxed);

@@ -176,6 +176,11 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
     let fail = |e: audioflow_engine::EngineError| Resp::Err(e.to_string());
     match req {
         Req::SetReels(r) => {
+            // Emptying the shelf empties the deck. Leaving the old tracks loaded would let PLAY
+            // start an album that no longer appears anywhere in the window.
+            if r.is_empty() {
+                p.unload();
+            }
             *reels = r;
             Resp::Ok
         }
@@ -278,6 +283,18 @@ fn start_shelf(app: tauri::AppHandle, tx: Sender<Packet>, dirs: Vec<String>) {
                     "seconds": t0.elapsed().as_secs_f64(),
                     "reels": all,
                 }),
+            );
+        }
+        // Clearing the shelf is a scan of zero folders: say so once, or the deck keeps showing the
+        // albums that were just removed.
+        if dirs.is_empty() {
+            let _ = tx.send(Packet {
+                req: Req::SetReels(Vec::new()),
+                reply: None,
+            });
+            let _ = app.emit(
+                "audioflow://reels",
+                serde_json::json!({"albums": 0, "tracks": 0, "seconds": 0.0, "reels": []}),
             );
         }
     });

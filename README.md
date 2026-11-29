@@ -67,6 +67,21 @@ AUDIOFLOW_LIBRARY=/path/to/an/album ./scripts/dev.sh
 The deck also opens in a plain browser: `ui/index.html` with no Tauri host runs its demo mode
 (`?demo=1` forces it), which is how the layout gets checked at 1024×600 without an engine or a DAC.
 
+## Installers
+
+`cargo tauri build` on the host produces that host's bundle: `.app` + `.dmg` on macOS, `.msi` +
+NSIS `.exe` on Windows, `.deb` + `.rpm` + `.AppImage` on Linux. CI does the same on its three
+runners when a `v*` tag is pushed, uploads every installer as a run artifact, and assembles them
+into a draft release; a manual `workflow_dispatch` builds the installers without tagging, for a
+check first.
+
+No bundle is signed. macOS therefore needs **right-click → Open** (or
+`xattr -dr com.apple.quarantine /Applications/AudioFlow.app`) the first time, Windows shows
+SmartScreen until a code-signing certificate is set up, and Linux just needs `chmod +x` on the
+AppImage plus `libfuse2`. Signing is a certificate problem, not a build problem: add a Developer ID
+and `APPLE_SIGNING_IDENTITY` (and notarisation) or a Windows certificate, and the same jobs sign
+without changes.
+
 ## Cue sheets
 
 If the folder has a `.cue`, the sheet decides what the album is — it is not treated as one more

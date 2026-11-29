@@ -96,20 +96,41 @@ jobs:
             /tmp/af-target/release/audioflow-app.d
           if-no-files-found: warn
 
-  # The bundle job only runs on tags, because it needs the tauri CLI and produces installers.
+  # Installers are per-OS: there is no cross-compiling, so each format is built on the runner
+  # that can produce it — .dmg on macOS, .msi/.exe on Windows, .deb/.rpm/.AppImage on Linux.
+  # A tag builds them and attaches them to a draft release; a manual dispatch just leaves the
+  # installers on the run, for a check before tagging.
   bundle:
-    name: bundle installers
+    name: bundle (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 70
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
     needs: app
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        include:
+          - os: macos-latest
+            bundles: app,dmg
+            files: |
+              /tmp/af-target/release/bundle/dmg/*.dmg
+          - os: ubuntu-22.04
+            bundles: deb,rpm,appimage
+            files: |
+              /tmp/af-target/release/bundle/deb/*.deb
+              /tmp/af-target/release/bundle/rpm/*.rpm
+              /tmp/af-target/release/bundle/appimage/*.AppImage
+          - os: windows-latest
+            bundles: msi,nsis
+            files: |
+              /tmp/af-target/release/bundle/msi/*.msi
+              /tmp/af-target/release/bundle/nsis/*.exe
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bundle-${{ matrix.os }}
 
       - name: Linux packages
         if: runner.os == 'Linux'
@@ -120,8 +141,39 @@ jobs:
             libsoup-3.0-dev libjavascriptcoregtk-4.1-dev libxdo-dev \
             librsvg2-dev patchelf fuse3 libssl-dev cmake nasm
 
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # tauri-action is not used: it expects a JS frontend and a package manager, and this deck
+      # has neither. The CLI is the whole toolchain.
+      - name: tauri cli
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: bundle
+        run: cargo tauri build --ci --bundles ${{ matrix.bundles }}
+
+      - name: keep the installers
+        uses: actions/upload-artifact@v4
         with:
-          projectPath: crates/app
+          name: audioflow-${{ matrix.os }}-installers
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
+  # One release, assembled from the three runners, so the draft has every platform in one place.
+  release:
+    name: draft release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: bundle
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: audioflow-*-installers
+          merge-multiple: true
+          path: dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          name: AudioFlow ${{ github.ref_name }}
+          files: dist/**

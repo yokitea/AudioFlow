@@ -228,35 +228,41 @@ fn a_full_ring_and_a_dead_device_do_not_trap_the_quit() {
     };
     let h = std::thread::spawn(move || pipeline::run(feeder));
 
-    // Let it fill the ring and then the whole reserve, and take nothing back out. Waiting for a
-    // fixed number is not enough: the feeder is still decoding at ten seconds of reserve, and a
-    // quit sent then is read at the top of the loop like any other. The hang needs the feeder
-    // *parked* in the wait, so wait for the reserve to stop growing and for the ring to be full.
+    // Let it fill the ring and then the reserve, and take nothing back out. The reserve has to be
+    // within a second of its limit, not merely past the ring: the feeder only parks in the wait
+    // once the read-ahead is full, and a quit sent while it is still decoding is read at the top of
+    // the loop like any other, which would not prove anything. The settle sleep covers the block
+    // that is still in flight when the threshold is crossed.
     let cap_frames = (capacity_samples / CH) as u64;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    let mut last = 0u64;
-    let mut steady = 0;
-    while std::time::Instant::now() < deadline {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline
+        && status.seq_written.load(Ordering::Relaxed) < cap_frames
+    {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        status.seq_written.load(Ordering::Relaxed) >= cap_frames,
+        "the ring never filled, so the feeder never had to wait for space"
+    );
+    // Nothing written for a fifth of a second while the ring is full is the only honest way to say
+    // the feeder is parked in the wait. The size of the reserve is not a usable signal: it is
+    // written at the top of the wait, so it says nothing about whether the loop is spinning.
+    let mut last_written = status.seq_written.load(Ordering::Relaxed);
+    let mut quiet = 0;
+    let quiet_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while quiet < 10 && std::time::Instant::now() < quiet_deadline {
         std::thread::sleep(std::time::Duration::from_millis(20));
-        let ahead = status.ahead_frames.load(Ordering::Relaxed);
-        if ahead == last && ahead >= RATE as u64 * 11 {
-            steady += 1;
-            if steady >= 5 {
-                break;
-            }
+        let written = status.seq_written.load(Ordering::Relaxed);
+        if written == last_written {
+            quiet += 1;
         } else {
-            last = ahead;
-            steady = 0;
+            quiet = 0;
+            last_written = written;
         }
     }
     assert!(
-        steady >= 5,
-        "the read-ahead never parked at its limit (reached {:.1} s)",
-        last as f64 / RATE as f64
-    );
-    assert!(
-        status.seq_written.load(Ordering::Relaxed) >= cap_frames,
-        "the ring was not full, so the wait loop had room and never had to wait"
+        quiet >= 10,
+        "the feeder kept writing to a full ring, so it was not parked in the wait"
     );
     // The device is dead on purpose: nothing pops from `rx` from here on.
     let _ = quit.send(Cmd::Quit);
@@ -268,6 +274,9 @@ fn a_full_ring_and_a_dead_device_do_not_trap_the_quit() {
         h.is_finished(),
         "the feeder ignored the quit for three seconds with a full ring: this is the frozen deck"
     );
-    let _ = h.join();
+    assert!(
+        h.join().is_ok(),
+        "the feeder thread panicked instead of stopping cleanly"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

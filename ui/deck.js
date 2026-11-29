@@ -460,17 +460,30 @@
     }
   }
 
+  /// Play one row of the reel — the single click, and the second click of a double click, both land
+  /// here. Two things keep it quick: the reel is loaded only when the engine is not already holding
+  /// it, and an immediate repeat of the row just asked for is dropped. Loading tears the stream
+  /// down and reopens the file, and on a slow disc that is half a second of silence per click —
+  /// twice per double click, which is exactly how this felt: click a track, wait, click again.
   function playTrack(i) {
     if (state.album < 0) return;
     var r = state.reels[state.album];
-    if (r) state.loadedDir = r.dir || '';
-    if (!DEMO) {
-      call('load_reel', { index: state.album }).then(function () {
-        return call('seek_track', { track: i, frame: 0 });
-      }).catch(function (e) { toast(String(e), true); });
-    } else {
-      demoLoad(i);
+    if (!r) return;
+    var now = Date.now();
+    if (i === playTrack.at_i && now - playTrack.at_ms < 400) return;
+    playTrack.at_i = i;
+    playTrack.at_ms = now;
+    var dir = r.dir || '';
+    if (DEMO) { state.loadedDir = dir; demoLoad(i); return; }
+    var seek = function () { return call('seek_track', { track: i, frame: 0 }); };
+    if (state.loadedDir === dir) {
+      seek().catch(function (e) { toast(String(e), true); });
+      return;
     }
+    call('load_reel', { index: state.album }).then(function () {
+      state.loadedDir = dir;
+      return seek();
+    }).catch(function (e) { toast(String(e), true); });
   }
 
   // ------------------------------------------------------------------ transport

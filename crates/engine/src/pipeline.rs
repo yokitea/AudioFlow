@@ -308,12 +308,10 @@ pub fn run(mut f: Feeder) {
                     let Some(ti) = f.reel.get(track).cloned() else {
                         continue;
                     };
-                    status.set_transport(Transport::Seeking);
                     let new_stream = match Source::open(&ti) {
                         Ok(s) => s,
                         Err(e) => {
                             *status.error.lock() = Some(format!("seek: {e}"));
-                            status.set_transport(Transport::Playing);
                             continue;
                         }
                     };
@@ -356,7 +354,10 @@ pub fn run(mut f: Feeder) {
                     status.starts.lock().record(track, target);
                     fails = 0;
                     refresh_facts(&status, &f.config, resampler.is_some(), &limiter);
-                    status.set_transport(Transport::Playing);
+                    // The transport is the player's to move, not the feeder's. Setting it here meant
+                    // STOP (which sends a seek back to the top of the reel) lit PLAY again over a
+                    // device that had just been paused: a deck that says it is playing and makes no
+                    // sound. `Player::seek_track` raises it after this command, where it belongs.
                 }
             }
         }
@@ -602,39 +603,23 @@ pub fn run(mut f: Feeder) {
         let _ = cur_rate;
 
         // ---------- throttle --------------------------------------------------------
-        // Keep decoding until the read-ahead is full, then wait for the device to make room. This is
-        // the only thing standing between a slow disc and the listener: when the queue is deep, a
-        // read that takes half a second is absorbed by what is already decoded.
+        // Keep decoding until the read-ahead is full, then go back to the top of the loop and let the
+        // device take the next ring's worth. The wait belongs in front of the decoder: a sleep after
+        // each decoded block instead of a wait for space limits nothing, because the decoder turns
+        // two milliseconds of sleep into twenty-three seconds of audio, and the reserve then grows
+        // without bound while the position counter falls minutes behind the sound.
         //
-        // The wait has to be here, in front of the decoder, and it has to keep handing frames over.
-        // A sleep after each decoded block instead of a wait *for space* limits nothing: the decoder
-        // turns two milliseconds of sleep into twenty-three seconds of audio, so the "reserve"
-        // grew without bound and the album position fell minutes behind the sound.
+        // It is a plain `continue` rather than a nested pump loop, and that part is not cosmetic.
+        // The nested version spun on ring space alone, so once the device stopped consuming — a
+        // dropped stream during a reload, a stopped deck — it never reached the top of the loop
+        // again and never saw `Cmd::Quit`. The next `load_reel` then hung forever joining that
+        // thread, which took the whole deck with it: frozen picture, PLAY still lit, no sound, and
+        // no way back except killing the app.
         status
             .ahead_frames
             .store(((queue.len() - head) / ch.max(1)) as u64, Ordering::Relaxed);
-        while ((queue.len() - head) / ch.max(1)) as u64 >= ahead_frames {
-            if head >= queue.len() {
-                break;
-            }
-            let n = write_ring(&mut f.producer, &queue[head..], ch);
-            if n > 0 {
-                head += n * ch;
-                seq += n as u64;
-                status.seq_written.store(seq, Ordering::Relaxed);
-                head = compact(&mut queue, head);
-            }
-            status
-                .ahead_frames
-                .store(((queue.len() - head) / ch.max(1)) as u64, Ordering::Relaxed);
-            if !matches!(status.transport(), Transport::Playing) {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
         if ((queue.len() - head) / ch.max(1)) as u64 >= ahead_frames {
-            // The deck stopped pulling: leave the rest of the reserve alone and go back to the top,
-            // where pause, stop and seeks are handled.
+            std::thread::sleep(std::time::Duration::from_millis(2));
             continue;
         }
     }

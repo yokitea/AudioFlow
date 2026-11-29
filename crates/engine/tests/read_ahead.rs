@@ -182,3 +182,92 @@ fn the_feeder_decodes_ahead_of_a_device_that_takes_nothing() {
         "AHEAD_MS = {AHEAD_MS} is not the multi-second reserve this test is about"
     );
 }
+
+/// The freeze that shipped in v0.1.0: the deck went dead with PLAY still lit.
+///
+/// The feeder used to wait for ring space in a nested loop that watched the ring and nothing
+/// else. Once the device stopped consuming — a stream dropped for a reload, a stopped deck — that
+/// loop could never make progress, and it never came back to the top of the pipeline where
+/// `Cmd::Quit` is read. `Player::load_reel` then joined a thread that was never going to leave,
+/// on the engine thread that also answers every snapshot request, so the window froze on the last
+/// picture it had painted: transport Playing, yellow PLAY, no sound, no way back but a kill.
+///
+/// Nothing in the old suite could see it because every test either kept draining the ring or quit
+/// while the feeder was between blocks. This one fills the read-ahead, consumes nothing at all,
+/// and then asks the feeder to leave.
+#[test]
+fn a_full_ring_and_a_dead_device_do_not_trap_the_quit() {
+    let dir = std::env::temp_dir().join(format!("audioflow-quit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("long.wav");
+    write_wav(&wav);
+    let reel = vec![track(&wav)];
+
+    let RingHandles {
+        tx,
+        rx: _rx,
+        capacity_samples,
+    } = RingHandles::new(CH, pipeline::ring_capacity(RATE, 250));
+    let status = FeedStatus::new();
+    status.set_transport(Transport::Playing);
+    let (ctx, crx) = std::sync::mpsc::channel::<Cmd>();
+    let quit = ctx.clone();
+    let feeder = Feeder {
+        reel,
+        status: status.clone(),
+        producer: tx,
+        ring_capacity_samples: capacity_samples,
+        rx: crx,
+        config: EngineConfig {
+            limiter_enabled: false,
+            ..Default::default()
+        },
+        device_rate: RATE,
+        device_channels: CH as u16,
+    };
+    let h = std::thread::spawn(move || pipeline::run(feeder));
+
+    // Let it fill the ring and then the whole reserve, and take nothing back out. Waiting for a
+    // fixed number is not enough: the feeder is still decoding at ten seconds of reserve, and a
+    // quit sent then is read at the top of the loop like any other. The hang needs the feeder
+    // *parked* in the wait, so wait for the reserve to stop growing and for the ring to be full.
+    let cap_frames = (capacity_samples / CH) as u64;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut last = 0u64;
+    let mut steady = 0;
+    while std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let ahead = status.ahead_frames.load(Ordering::Relaxed);
+        if ahead == last && ahead >= RATE as u64 * 11 {
+            steady += 1;
+            if steady >= 5 {
+                break;
+            }
+        } else {
+            last = ahead;
+            steady = 0;
+        }
+    }
+    assert!(
+        steady >= 5,
+        "the read-ahead never parked at its limit (reached {:.1} s)",
+        last as f64 / RATE as f64
+    );
+    assert!(
+        status.seq_written.load(Ordering::Relaxed) >= cap_frames,
+        "the ring was not full, so the wait loop had room and never had to wait"
+    );
+    // The device is dead on purpose: nothing pops from `rx` from here on.
+    let _ = quit.send(Cmd::Quit);
+    let stop_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while !h.is_finished() && std::time::Instant::now() < stop_deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(
+        h.is_finished(),
+        "the feeder ignored the quit for three seconds with a full ring: this is the frozen deck"
+    );
+    let _ = h.join();
+    let _ = std::fs::remove_dir_all(&dir);
+}

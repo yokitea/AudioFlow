@@ -315,7 +315,10 @@ impl Player {
         if let Some(s) = self.stream.as_ref() {
             let _ = s.pause();
         }
-        self.send(Cmd::Seek { track: 0, frame: 0 }).ok();
+        // No seek back to the top here. The device is paused, so nothing is consumed, and asking
+        // the feeder to re-open track 0 made STOP cost a file open on the very same disc that
+        // stalls for half a second — while a reload waiting to join that thread sat behind it.
+        // PLAY sends the seek itself once the deck is asked for sound again.
         Ok(())
     }
 
@@ -329,6 +332,11 @@ impl Player {
         }
         let track = track.min(self.reel.len().saturating_sub(1));
         self.send(Cmd::Seek { track, frame })?;
+        // The transport moves here, in the player, not in the feeder: one owner, and STOP can no
+        // longer be undone by the seek it used to send.
+        if let Some(st) = self.status.as_ref() {
+            st.set_transport(Transport::Playing);
+        }
         if let Some(s) = self.stream.as_ref() {
             let _ = s.play();
         }
@@ -593,7 +601,21 @@ impl Player {
         // feeder holds the producers.
         self.stream = None;
         if let Some(h) = self.feeder.take() {
-            let _ = h.join();
+            // Bounded wait. The feeder is normally out within a couple of milliseconds, but it can
+            // be parked in a read on a disc that just took ten seconds to answer, and this call
+            // runs on the engine thread — the one the UI asks for a snapshot thirty times a
+            // second. Joining without a deadline turned any slow read into a frozen deck, so a
+            // thread that will not leave on time is left to finish on its own; it owns nothing the
+            // next pipeline uses.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+            while !h.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            if h.is_finished() {
+                let _ = h.join();
+            } else {
+                log::warn!("feeder still busy 1.5 s after quit; leaving it to exit on its own");
+            }
         }
         self.status = None;
         self.cells = None;

@@ -505,9 +505,12 @@ pub fn run(mut f: Feeder) {
             continue;
         }
 
-        let trim = f.config.trim_db;
-        if trim.abs() > 1e-6 {
-            let g = db_to_lin(trim);
+        // Trim and volume are both plain gain into the guard, so they are one multiply per sample.
+        // The guard therefore sees the level actually sent: with the knob down it stays out of the
+        // way, and at unity it still protects the ceiling.
+        let gain_db = f.config.trim_db + f.config.volume_db;
+        if gain_db.abs() > 1e-6 {
+            let g = db_to_lin(gain_db);
             for v in staged.iter_mut().take(out_frames * ch) {
                 *v *= g;
             }
@@ -684,10 +687,13 @@ fn refresh_facts(
     let mut f = status.facts.lock();
     let engaged = cfg.limiter_enabled && limiter.last_report().engaged;
     f.resampled = resampled;
+    // A moved volume knob is gain applied, even though it cannot clip: the samples leaving the
+    // deck are no longer the ones on the file, and the lamp is about that fact, not about danger.
     f.gain_applied = cfg.trim_db.abs() > 1e-6;
+    f.volume_applied = cfg.volume_db.abs() > 1e-6;
     f.limiter_engaged = engaged;
     f.bit_perfect =
-        !resampled && !f.gain_applied && !engaged && !f.channel_adapted && cfg.trim_db.abs() < 1e-6;
+        !resampled && !f.gain_applied && !f.volume_applied && !engaged && !f.channel_adapted;
 }
 
 /// Geometry to request from the device for a whole reel.

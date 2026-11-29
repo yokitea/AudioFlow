@@ -41,6 +41,8 @@ pub enum Req {
         frame: u64,
     },
     SetConfig(EngineConfig),
+    /// Listening volume in dB, attenuation only.
+    SetVolume(f32),
     Snapshot,
     Shutdown,
 }
@@ -223,6 +225,10 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
             Err(e) => fail(e),
         },
         Req::SetConfig(cfg) => match p.set_config(cfg) {
+            Ok(()) => Resp::Ok,
+            Err(e) => fail(e),
+        },
+        Req::SetVolume(db) => match p.set_volume(db) {
             Ok(()) => Resp::Ok,
             Err(e) => fail(e),
         },

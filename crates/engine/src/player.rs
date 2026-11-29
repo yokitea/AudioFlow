@@ -14,7 +14,9 @@ use cpal::{FromSample, SizedSample};
 use crate::device::{carries_losslessly, DeviceInfo, Devices, Plan};
 use crate::error::{EngineError, Result};
 use crate::meter::{MeterBank, MeterCells};
-use crate::model::{DeckState, EngineConfig, Hertz, Meters, PipelineFacts, TrackInfo, Transport};
+use crate::model::{
+    volume_db_clamped, DeckState, EngineConfig, Hertz, Meters, PipelineFacts, TrackInfo, Transport,
+};
 use crate::pipeline::{self, Cmd, FeedStatus, Feeder};
 
 pub struct Player {
@@ -392,7 +394,23 @@ impl Player {
         Ok(())
     }
 
+    /// Set the listening volume in dB. Attenuation only: 0 dB is the loudest the deck will play,
+    /// and the guard's ceiling stays a promise about what reaches the DAC.
+    pub fn set_volume(&mut self, db: f32) -> Result<()> {
+        let db = volume_db_clamped(db);
+        if (db - self.config.volume_db).abs() < 1e-4 {
+            return Ok(());
+        }
+        self.config.volume_db = db;
+        self.send(Cmd::Config(self.config)).ok();
+        Ok(())
+    }
+
     pub fn set_config(&mut self, cfg: EngineConfig) -> Result<()> {
+        // A hand-edited preference file must not turn the knob into a boost: the engine enforces the
+        // attenuation-only rule at every door, not just the one the UI happens to use.
+        let mut cfg = cfg;
+        cfg.volume_db = volume_db_clamped(cfg.volume_db);
         let buffer_changed = cfg.buffer_ms != self.config.buffer_ms;
         self.config = cfg;
         self.send(Cmd::Config(cfg)).ok();

@@ -262,6 +262,77 @@ body {
 
 .lamps { display: flex; flex-direction: column; gap: 4px; }
 
+/* ------------------------------------------------------------------ volume knob */
+
+/* The listening level, as a physical knob on the output plate. It is the one control that is not
+   a form field: the engine scales the samples itself, so the OS mixer is left alone and the deck
+   cannot be fooled by another app changing the system volume mid-track. */
+.gainpod {
+  margin-top: auto;
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+.gainknob {
+  position: relative;
+  width: 48px;
+  height: 48px;
+  padding: 4px;
+  border-radius: 50%;
+  cursor: grab;
+  touch-action: none;
+  /* knurled skirt: the part a thumb would grip */
+  background: repeating-conic-gradient(from 0deg, #3b3630 0deg 3deg, #26221e 3deg 6deg);
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.7),
+    0 0 0 1px #0a0908,
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+/* a clicked knob keeps focus so the arrow keys work; the ring says so without shouting */
+.gainknob:focus-visible {
+  outline: 1px solid rgba(224, 166, 87, 0.5);
+  outline-offset: 3px;
+}
+.gainknob.drag { cursor: grabbing; }
+/* the cap turns; the skirt does not, which is what makes the travel readable at a glance */
+.gaindial {
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  transform: rotate(-135deg);
+  will-change: transform;
+  background: radial-gradient(circle at 50% 28%, #59524a, #332d27 58%, #171412 100%);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.2),
+    inset 0 -3px 7px rgba(0, 0, 0, 0.65),
+    0 1px 2px rgba(0, 0, 0, 0.55);
+}
+.gaindial i {
+  position: absolute;
+  left: 50%;
+  top: 3px;
+  width: 2px;
+  height: 38%;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: linear-gradient(#f8e2b8, #e0a657);
+  box-shadow: 0 0 7px rgba(224, 166, 87, 0.6);
+}
+.gainread {
+  font: 11px ui-monospace, "SF Mono", Menlo, monospace;
+  color: #e3c88e;
+  letter-spacing: 0.02em;
+  text-shadow: 0 0 10px rgba(227, 200, 142, 0.22);
+}
+.gainread .unit { font-size: 9px; color: #7d7264; }
+.gaincap {
+  font: 8px ui-monospace, Menlo, monospace;
+  letter-spacing: 0.18em;
+  color: #7d7264;
+}
+
 /* ------------------------------------------------------------------ transport */
 
 .path {
@@ -697,6 +768,10 @@ input[type="range"]::-moz-range-thumb {
   .scrub { margin-top: 8px; }
   .scrubhead { margin-bottom: 4px; }
   .console { gap: 5px; }
+  /* the knob gives up a little diameter, like the keys, before the plate runs out of room */
+  .gainpod { padding-top: 4px; gap: 2px; }
+  .gainknob { width: 42px; height: 42px; padding: 3px; }
+  .gaindial { inset: 3px; }
 }
 
 /* Below ~900 two columns crowd each other, so the shelf goes underneath and the page scrolls. */

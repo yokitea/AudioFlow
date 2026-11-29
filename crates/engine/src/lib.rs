@@ -42,8 +42,8 @@ pub use error::{EngineError, Result};
 pub use library::{album as album_at, inspect as inspect_file, Reel};
 pub use meter::MeterCells;
 pub use model::{
-    db_to_lin, lin_to_db, BitDepth, Codec, DeckState, EngineConfig, Hertz, Meters, PipelineFacts,
-    TrackInfo, Transport,
+    db_to_lin, lin_to_db, volume_db_clamped, BitDepth, Codec, DeckState, EngineConfig, Hertz,
+    Meters, PipelineFacts, TrackInfo, Transport,
 };
 pub use pipeline::FeedStatus;
 #[cfg(feature = "output")]

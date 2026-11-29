@@ -37,6 +37,7 @@
     scanInfo: $('scanInfo'), btnOpen: $('btnOpen'), btnApply: $('btnApply'),
     deviceSel: $('deviceSel'),
     trim: $('trim'), trimVal: $('trimVal'),
+    gainKnob: $('gainKnob'), gainDial: $('gainDial'), gainVal: $('gainVal'),
     limOn: $('limOn'), limCeil: $('limCeil'), limLook: $('limLook'), limRel: $('limRel'),
     vuRef: $('vuRef'), bufMs: $('bufMs'),
     toast: $('toast')
@@ -64,6 +65,7 @@
     total: 0,
     guard: 0,
     vuAlign: -18,
+    volumeDb: 0,     // engine-side gain, attenuation only; 0 dB is unity
     busy: false
   };
 
@@ -243,6 +245,8 @@
       els.pathTail.textContent = 'polyphase SRC \u00b7 ' + f.source_rate + ' \u2192 ' + f.device_rate + ' Hz';
     } else if (f.gain_applied) {
       els.pathTail.textContent = 'trim applied';
+    } else if (f.volume_applied) {
+      els.pathTail.textContent = 'volume ' + state.volumeDb.toFixed(1) + ' dB';
     } else if (f.channel_adapted) {
       els.pathTail.textContent = 'channel fold';
     } else {
@@ -490,6 +494,7 @@
   function cfgFromForm() {
     return {
       trim_db: parseFloat(els.trim.value || '0'),
+      volume_db: state.volumeDb,
       limiter_enabled: !!els.limOn.checked,
       ceiling_dbtp: parseFloat(els.limCeil.value || '-1'),
       lookahead_ms: parseFloat(els.limLook.value || '3'),
@@ -507,6 +512,97 @@
     if (!DEMO) call('set_config', { cfg: c }).catch(function (e) { toast(String(e), true); });
     savePrefs();
   }
+
+  // ------------------------------------------------------------------ volume
+
+  // The knob is gain inside the engine, not the system mixer: the OS volume can stay at whatever
+  // the rest of the machine wants and the deck still has its own level. It only attenuates, so it
+  // can never push a master past the ceiling the guard is holding.
+  var VOL_MIN = -60;
+  var volumeSentAt = 0;
+
+  function dbFromTaper(p) {
+    var q = 1 - Math.max(0, Math.min(1, p));
+    return VOL_MIN * q * q;
+  }
+
+  function taperFromDb(db) {
+    return 1 - Math.sqrt(Math.max(0, Math.min(1, -db / -VOL_MIN)));
+  }
+
+  function paintVolume() {
+    var deg = -135 + 270 * taperFromDb(state.volumeDb);
+    els.gainDial.style.transform = 'rotate(' + deg.toFixed(2) + 'deg)';
+    els.gainVal.textContent = state.volumeDb.toFixed(1);
+    els.gainKnob.setAttribute('aria-valuenow', state.volumeDb.toFixed(1));
+    els.gainKnob.setAttribute('aria-valuetext', state.volumeDb.toFixed(1) + ' dB');
+  }
+
+  // `commit` forces a send (pointer release) and writes the preference file, so a drag does not
+  // hammer the engine channel and the saved level is the one the knob ended on.
+  function setVolume(db, commit) {
+    db = Math.max(VOL_MIN, Math.min(0, db));
+    if (db > -0.05) db = 0;   // do not show "-0.0" when the knob is all the way up
+    if (!commit && Math.abs(db - state.volumeDb) < 1e-4) return;
+    state.volumeDb = db;
+    paintVolume();
+    if (DEMO) return;
+    var now = Date.now();
+    if (commit || now - volumeSentAt > 60) {
+      volumeSentAt = now;
+      call('set_volume', { db: db }).catch(function (e) { toast(String(e), true); });
+    }
+    if (commit) savePrefs();
+  }
+
+  (function bindVolume() {
+    var drag = null;
+    els.gainKnob.addEventListener('pointerdown', function (ev) {
+      ev.preventDefault();
+      // preventDefault stops the browser focusing a plain div, and the arrow keys need that
+      els.gainKnob.focus();
+      drag = { y: ev.clientY, p: taperFromDb(state.volumeDb) };
+      els.gainKnob.classList.add('drag');
+      els.gainKnob.setPointerCapture(ev.pointerId);
+    });
+    els.gainKnob.addEventListener('pointermove', function (ev) {
+      if (!drag) return;
+      // vertical travel, because a 46 px circle is not a comfortable rotary target; Shift is fine
+      var span = ev.shiftKey ? 600 : 150;
+      setVolume(dbFromTaper(drag.p + (drag.y - ev.clientY) / span), false);
+    });
+    function release(ev) {
+      if (!drag) return;
+      drag = null;
+      els.gainKnob.classList.remove('drag');
+      if (ev && ev.pointerId !== undefined && els.gainKnob.hasPointerCapture(ev.pointerId)) {
+        els.gainKnob.releasePointerCapture(ev.pointerId);
+      }
+      setVolume(state.volumeDb, true);
+    }
+    els.gainKnob.addEventListener('pointerup', release);
+    els.gainKnob.addEventListener('pointercancel', release);
+    els.gainKnob.addEventListener('wheel', function (ev) {
+      ev.preventDefault();
+      // one notch is half a dB, like a detented knob: predictable at any point of the travel
+      setVolume(state.volumeDb - Math.sign(ev.deltaY) * 0.5, true);
+    }, { passive: false });
+    els.gainKnob.addEventListener('dblclick', function () { setVolume(0, true); });
+    els.gainKnob.addEventListener('keydown', function (ev) {
+      var step = ev.shiftKey ? 0.1 : 0.5;
+      var move = {
+        ArrowUp: step, ArrowRight: step,
+        ArrowDown: -step, ArrowLeft: -step,
+        PageUp: 3, PageDown: -3
+      };
+      if (ev.key === 'Home') { setVolume(0, true); ev.preventDefault(); return; }
+      if (ev.key === 'End') { setVolume(VOL_MIN, true); ev.preventDefault(); return; }
+      if (!(ev.key in move)) return;
+      ev.preventDefault();
+      setVolume(state.volumeDb + move[ev.key], true);
+    });
+    paintVolume();
+  })();
 
   els.trim.addEventListener('input', function () {
     var v = parseFloat(els.trim.value);
@@ -712,8 +808,10 @@
         latency_frames: 1180,
         pipeline: {
           resampled: false, gain_applied: Math.abs(parseFloat(els.trim.value)) > 0.001,
+          volume_applied: Math.abs(state.volumeDb) > 0.001,
           limiter_engaged: demo.guarding > 0.05, channel_adapted: false,
-          bit_perfect: !els.limOn.checked && Math.abs(parseFloat(els.trim.value)) < 0.001,
+          bit_perfect: !els.limOn.checked && Math.abs(parseFloat(els.trim.value)) < 0.001 &&
+            Math.abs(state.volumeDb) < 0.001,
           source_rate: rate, device_rate: rate, source_bits: 'S24'
         },
         gain_reduction_db: demo.guarding || 0,
@@ -746,7 +844,8 @@
     }
     // a plausible orchestration of levels: slow form, faster phrasing, random transients
     var t = demo.t;
-    var form = -16 + 5 * Math.sin(t * 0.21) + 2.5 * Math.sin(t * 0.73 + 1.1);
+    // the demo programme follows the knob too, so the needles and the readout tell one story
+    var form = state.volumeDb - 16 + 5 * Math.sin(t * 0.21) + 2.5 * Math.sin(t * 0.73 + 1.1);
     var phrase = 3.2 * Math.sin(t * 1.9) + 1.6 * Math.sin(t * 3.7 + 0.4);
     var hit = (Math.random() < 0.035) ? 6 + Math.random() * 8 : 0;
     demo.vuL = form + phrase + hit * 0.5;
@@ -762,6 +861,7 @@
   // ------------------------------------------------------------------ boot
 
   function fillForm(c) {
+    setVolume(typeof c.volume_db === 'number' ? c.volume_db : 0, false);
     els.trim.value = c.trim_db || 0;
     els.trimVal.textContent = ((c.trim_db || 0) >= 0 ? '+' : '') + (c.trim_db || 0).toFixed(1) + ' dB';
     els.limOn.checked = !!c.limiter_enabled;

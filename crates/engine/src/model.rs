@@ -212,7 +212,12 @@ pub struct DeckState {
 #[derive(Copy, Clone, Debug, Default, Serialize, Deserialize)]
 pub struct PipelineFacts {
     pub resampled: bool,
+    /// The trim moved, so samples were multiplied before the guard.
     pub gain_applied: bool,
+    /// The listening volume moved. Separate from `gain_applied` because the deck must not blame
+    /// the trim for a knob the listener turned.
+    #[serde(default)]
+    pub volume_applied: bool,
     pub limiter_engaged: bool,
     /// Device frames replaced by silence since playback started, because the ring ran dry.
     pub underrun_frames: FramePos,
@@ -262,6 +267,11 @@ pub struct Meters {
 pub struct EngineConfig {
     /// Master trim in dB. 0.0 keeps the stream untouched.
     pub trim_db: f32,
+    /// Listening volume in dB. 0.0 is unity; the knob only attenuates, so it can never push a
+    /// master past the guard's ceiling. Applied with the trim, before the guard, so the ceiling
+    /// protects the level that is actually sent.
+    #[serde(default)]
+    pub volume_db: f32,
     /// Enable the true-peak safety limiter.
     pub limiter_enabled: bool,
     /// Limiter ceiling in dBTP (e.g. -1.0).
@@ -280,6 +290,7 @@ impl Default for EngineConfig {
     fn default() -> Self {
         EngineConfig {
             trim_db: 0.0,
+            volume_db: 0.0,
             limiter_enabled: true,
             ceiling_dbtp: -1.0,
             lookahead_ms: 3.0,
@@ -293,7 +304,24 @@ impl Default for EngineConfig {
 impl EngineConfig {
     /// True when nothing in the config can alter sample values.
     pub fn is_passive(&self) -> bool {
-        self.trim_db.abs() < 1e-6 && !self.limiter_enabled
+        self.trim_db.abs() < 1e-6 && self.volume_db.abs() < 1e-6 && !self.limiter_enabled
+    }
+}
+
+/// Lowest volume the knob reaches. -60 dB is silence for every practical purpose and keeps the
+/// readout a number instead of "-inf".
+pub const VOLUME_MIN_DB: f32 = -60.0;
+
+/// Volume as the deck is allowed to set it: attenuation only, floored at `VOLUME_MIN_DB`.
+///
+/// Boosting is refused on purpose. A knob that can go above unity makes the true-peak guard's
+/// ceiling a claim about the stream rather than about the DAC, and the guard already spent its
+/// headroom on the source.
+pub fn volume_db_clamped(db: f32) -> f32 {
+    if db.is_finite() {
+        db.clamp(VOLUME_MIN_DB, 0.0)
+    } else {
+        0.0
     }
 }
 

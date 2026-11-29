@@ -4,12 +4,11 @@ A bit-transparent, gapless FLAC player with a retro tape-deck front end and a tr
 stops clipped output before it reaches the DAC. Linux, Windows, macOS.
 
 ```
-   decode ──▶ [SRC] ──▶ [TRIM] ──▶ true-peak guard ──▶ ring ──▶ device
-   FLAC/WAV   only if     only if     catches only      f32
-   delay+pad   the DAC     the user    material above
-   trimmed     can't       moved the   the ceiling
-               do the      TRIM knob
-               file's rate
+   decode ──▶ [SRC] ──▶ [TRIM] ──▶ [VOLUME] ──▶ true-peak guard ──▶ ring ──▶ device
+   FLAC/WAV   only if   only if    only if      catches only
+   delay+pad  the DAC   TRIM was   the knob     material above
+   trimmed    can't do  moved      was turned   the ceiling
+              the rate
 ```
 
 Every bracketed stage is *off by default*, and when a stage is off the samples that pass through it
@@ -47,6 +46,14 @@ short window gives up tape-bay height, padding and key size before it touches a 
 ~900 px wide does the shelf move under the deck, and only below ~560 px tall does the page scroll
 instead of squeezing the meters toward nothing. Scrollbars are drawn, not native: the platform's are
 white in light mode, which looks like a strip of plastic laid across the walnut.
+
+**The volume knob is the deck's own gain, not the system's.** It sits on the output plate and scales
+samples inside the engine, before the true-peak guard — the only place a level change can be honest,
+because the guard then protects the level that actually leaves the machine and the meters read after
+it. It attenuates only: 0 dB is the loudest the deck will play, so turning it cannot make the ceiling
+a lie. The OS mixer is left alone, which also means another app changing the system volume cannot
+silently move the deck's level mid-side. Moving the knob *is* a change to samples, so the BIT-PERFECT
+lamp goes out while it is off unity, exactly as it does for TRIM.
 
 ## Run it
 
@@ -149,6 +156,7 @@ The engine's own tests need no audio device — `--no-default-features` drops cp
 crates/engine/   the DSP: decoder, resampler, limiter, meters, gapless feeder, device planner
 crates/app/      Tauri 2 shell: commands, the engine thread, the IPC contract
 ui/              the deck: index.html, style.css, vu.js (dial), deck.js (controller)
+crates/app/icons/ the app icon set, generated from ICON_AF.png at the repo root
 scripts/         dev / build / verify
 ```
 
@@ -158,7 +166,7 @@ instead of sharing the stream. See `crates/app/src/engine_thread.rs`.
 
 ## What is verified, and how
 
-`cargo test -p audioflow-engine` (51 tests) plus three ignored tests that run against a real folder.
+`cargo test -p audioflow-engine` (54 tests) plus three ignored tests that run against a real folder.
 
 | claim | check |
 |---|---|
@@ -171,6 +179,7 @@ instead of sharing the stream. See `crates/app/src/engine_thread.rs`.
 | the ring cannot write a torn frame | `ring_never_writes_a_torn_frame`, `ring_wraps_without_swapping_channels` |
 | the resampler is transparent, not merely loud | `tone_survives_44_to_48_at_the_predicted_delay`, `downsampling_rejects_alias_products`, `upsampling_makes_no_images`, `frame_count_is_exact_ratio_with_no_dropped_head` |
 | VU ballistics read the right value | `vu_reads_a_full_scale_sine_at_its_rms_value`, `needles_fall_when_the_signal_stops` |
+| the volume knob is a wire at unity and an exact multiply below it | `unity_volume_leaves_every_sample_alone`, `the_knob_scales_every_sample_by_exactly_its_db` |
 | **real FLAC decodes bit-exactly** | `decoded_pcm_matches_the_steaminfo_md5` — recomputes each file's STREAMINFO MD5 from the decoded samples |
 
 Measured, on this machine, against a 192 kHz / 24-bit rip of *The Dark Side Of The Moon*:
@@ -238,8 +247,9 @@ prefers an exact integer ratio (192 → 96 is 2:1) over the nearest rate (192 �
 earlier version used the OS default, which turned every hi-res file into the ugly ratio.
 
 **The BIT-PERFECT lamp is derived from facts, not from settings.** It goes out when a resampler is
-inserted, when TRIM is moved, when the guard actually engages, when channels are folded, or when the
-container width can't survive the f32 round trip. 32-bit integer material takes a separate
+inserted, when TRIM is moved, when the volume knob is off unity, when the guard actually engages,
+when channels are folded, or when the container width can't survive the f32 round trip. Volume has
+its own fact, so the signal-path strip blames the knob and not the trim. 32-bit integer material takes a separate
 passthrough path for exactly that reason.
 
 **Meters are published through atomics.** The audio callback writes; the UI polls. Nothing in the

@@ -52,6 +52,16 @@
           <div class="row"><span class="k">RATE</span><span class="v" id="srcRate">—</span></div>
           <div class="row"><span class="k">OUT</span><span class="v" id="devRate">—</span></div>
           <div class="row"><span class="k">LATENCY</span><span class="v" id="latency">—</span></div>
+          <!-- The one control that is not a form field: it sets gain inside the engine, so the
+               operating system mixer never has to be touched. Attenuation only. -->
+          <div class="gainpod">
+            <div class="gainknob" id="gainKnob" role="slider" tabindex="0" aria-label="Output volume"
+                 aria-valuemin="-60" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0.0 dB">
+              <div class="gaindial" id="gainDial"><i></i></div>
+            </div>
+            <div class="gainread"><span id="gainVal">0.0</span><span class="unit"> dB</span></div>
+            <div class="gaincap">VOLUME</div>
+          </div>
         </div>
       </div>
 

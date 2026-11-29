@@ -215,6 +215,13 @@ async fn set_config(state: State<'_, AppState>, cfg: EngineConfig) -> Result<(),
     oneway(proxy_of(&state)?, Req::SetConfig(cfg)).await
 }
 
+/// The listening volume, in dB. Separate from `set_config` so turning the knob does not rewrite the
+/// whole console (and therefore the preference file) on every pointer move.
+#[tauri::command]
+async fn set_volume(state: State<'_, AppState>, db: f32) -> Result<(), String> {
+    oneway(proxy_of(&state)?, Req::SetVolume(db)).await
+}
+
 /// One round trip for the whole instrument face, polled at ~30 Hz by the deck.
 #[tauri::command]
 async fn snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
@@ -271,6 +278,7 @@ fn main() {
             transport,
             seek_track,
             set_config,
+            set_volume,
             snapshot
         ])
         .build(tauri::generate_context!())

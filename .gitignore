@@ -1,6 +1,7 @@
 target/
 Cargo.lock.bak
 .DS_Store
+._*
 /crates/app/gen/schemas/
 /crates/app/gen/schemas/*.json
 *.png.icns

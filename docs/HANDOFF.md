@@ -157,6 +157,45 @@ cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 npx --yes @tauri-apps/cli@2 build --bundles app,dmg   # installer macOS
 ```
 
+### Build DMG di Hackintosh Intel (sumber of truth untuk macOS)
+
+Sejak 30 Nov 2026 job macOS **dihapus dari matrix CI** (`app` dan `bundle`). Runner hosted
+`macos-latest` sering ngantr berpuluh menit atau di-cancel, dan karena `bundle` punya `needs: app`,
+satu job macOS yang gagal bikin seluruh bundle + draft release ter-skip. Jadi kedua DMG dibangun
+lokal di Hackintosh Intel dan di-upload manual ke release.
+
+```bash
+cd /Volumes/krupuk/AudioFlow
+export PATH="$HOME/.cargo/bin:$PATH"                     # WAJIB: rustup, bukan rustc Homebrew
+export CARGO_TARGET_DIR="$HOME/.cache/audioflow-target"  # repo di ExFAT, target jangan ikut
+which rustc && rustc -vV | grep host                     # harus x86_64-apple-darwin
+xcode-select -p                                          # sebaiknya Xcode penuh, bukan cuma CLT
+
+git fetch --tags && git checkout v0.1.0-final
+
+# 1) x64 native
+cargo tauri build --ci --bundles dmg
+#    -> $CARGO_TARGET_DIR/release/bundle/dmg/AudioFlow_0.1.0_x64.dmg
+
+# 2) arm64 cross-compile dari Intel
+rustup target add aarch64-apple-darwin
+cargo tauri build --ci --bundles dmg --target aarch64-apple-darwin
+#    -> $CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/dmg/AudioFlow_0.1.0_aarch64.dmg
+
+gh release upload v0.1.0-final \
+  "$CARGO_TARGET_DIR/release/bundle/dmg/AudioFlow_0.1.0_x64.dmg" \
+  "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle/dmg/AudioFlow_0.1.0_aarch64.dmg" \
+  --clobber
+```
+
+**Bisa kah arm64 dari Intel Hackintosh?** Bisa, tapi dengan batasan: Rust `rustup target add
+aarch64-apple-darwin` + SDK macOS dari Xcode 12 ke atas cukup untuk meng-compile dan membundel;
+tauri-bundler jalan di host x86_64 dan hanya menyalin binary arm64 ke `.app`/DMG. Yang **tidak** bisa:
+menjalankan atau menguji DMG arm64 itu di Hackintosh — butuh mesin Apple Silicon beneran. Kalau
+cross-build gagal (SDK terlalu tua / crate C tidak mau lintas-arsitektur), jangan dipaksa: pakai
+runner `macos-latest` (arm64) atau mesin Apple Silicon, dan cuma upload DMG x64 dari Hackintosh.
+`codesign` tetap adhoc / kosong seperti catatan notarization di bawah — jangan klaim notarized.
+
 Catatan lingkungan:
 
 - **Windows ini:** repo di `D:\AudioFlow` (NTFS). Git bisa menolak dengan `detected dubious
@@ -353,8 +392,10 @@ screencapture -x -R0,25,1180,820 /tmp/shot.png
     `spctl --add` **sudah tidak didukung di macOS 15** (`no longer supported`), jadi jangan pakai itu.
     `dist/AudioFlow_0.1.0_x64.dmg` + `dist/README.txt` ada sebagai alternatif (nama di repo sekarang
     tanpa `_adhoc`).
-- **DMG macOS dibangun lokal**, bukan di CI, karena butuh dua target. Kalau mau otomatis, tambah
-  job macOS dengan `rustup target add` untuk keduanya.
+- ~~**DMG macOS dibangun lokal**, bukan di CI, karena butuh dua target.~~ **Fixed 30 Nov 2026:**
+  job macOS sekarang sengaja **dihapus** dari CI (runner hosted sering cancel → bundle/release
+  ikut skip). Kedua DMG dibangun di Hackintosh Intel dari tag `v0.1.0-final` dengan resep di atas,
+  lalu di-upload manual ke release. Ini sumber of truth untuk macOS, bukan fallback.
 - **Installer Windows belum di-sign** (`.msi`/NSIS dari CI), jadi SmartScreen tetap muncul sampai
   ada code-signing certificate. Ini terpisah dari bug F64 yang sudah diperbaiki di atas.
 - ~~**Verifikasi Linux belum dilakukan.**~~ **Fixed (native Ubuntu 26.04).** Engine & gate CI hijau,

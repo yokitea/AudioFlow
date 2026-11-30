@@ -204,10 +204,15 @@ impl Player {
             f.dsd = reel[0].dsd_rate != 0;
             f.channel_adapted = plan.channels != src_channels;
             f.gain_applied = self.config.trim_db.abs() > 1e-6;
+            f.volume_applied = self.config.volume_db.abs() > 1e-6;
             f.resampled = plan.needs_resample;
+            // An armed but idle guard does not touch a single sample. Using `is_passive()` here
+            // (which requires the guard to be *disabled*) disagreed with refresh_facts after the
+            // first seek and made the lamp flicker on and off for the very same audio.
             f.bit_perfect = !plan.needs_resample
                 && !f.channel_adapted
-                && self.config.is_passive()
+                && !f.gain_applied
+                && !f.volume_applied
                 && carries_losslessly(plan, reel[0].bit_depth);
         }
         {
@@ -481,6 +486,19 @@ impl Player {
         )
     }
 
+    /// Facts as the listener sees them right now. `refresh_facts` runs on config/seek/track
+    /// changes, but the limiter can engage inside an audio callback in between, so fold the live
+    /// flag in here instead of letting the snapshot claim "bit perfect" during gain reduction.
+    fn live_facts(&self, st: &Arc<FeedStatus>) -> PipelineFacts {
+        let engaged = st.limiter_engaged.load(Ordering::Relaxed);
+        let mut f = *st.facts.lock();
+        f.limiter_engaged |= engaged;
+        if engaged {
+            f.bit_perfect = false;
+        }
+        f
+    }
+
     /// Everything the deck needs to draw one frame.
     pub fn deck_state(&self) -> DeckState {
         let duration_secs = self.reel.iter().map(|t| t.duration_secs).sum();
@@ -509,6 +527,9 @@ impl Player {
             .sum();
         let track_total_src = self.reel.get(track).map(|t| t.duration_frames).unwrap_or(0);
 
+        let facts = self.live_facts(st);
+        let limiter_engaged = facts.limiter_engaged;
+
         DeckState {
             transport: st.transport(),
             track_index: track,
@@ -523,9 +544,9 @@ impl Player {
             duration_secs,
             lookahead_frames: st.lookahead_frames(),
             latency_frames: st.latency_frames.load(Ordering::Relaxed) as u64,
-            pipeline: *st.facts.lock(),
+            pipeline: facts,
             gain_reduction_db: f32::from_bits(st.limiter_red_db.load(Ordering::Relaxed)),
-            limiter_engaged: st.limiter_engaged.load(Ordering::Relaxed),
+            limiter_engaged,
             underrun_frames: st.underrun_frames.load(Ordering::Relaxed),
             device_clock_hz: self.device_clock,
             ring_fill_frames: st.ring_fill_frames.load(Ordering::Relaxed),
@@ -602,14 +623,14 @@ impl Player {
     pub fn is_bit_perfect(&self) -> bool {
         self.status
             .as_ref()
-            .map(|s| s.facts.lock().bit_perfect)
+            .map(|s| self.live_facts(s).bit_perfect)
             .unwrap_or(false)
     }
 
     pub fn facts(&self) -> PipelineFacts {
         self.status
             .as_ref()
-            .map(|s| *s.facts.lock())
+            .map(|s| self.live_facts(s))
             .unwrap_or_default()
     }
 

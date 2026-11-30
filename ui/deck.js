@@ -202,12 +202,16 @@
 
     if (snap) {
       var m = snap.meters, d = snap.deck, f = d.pipeline;
+      // LIMIT and BIT PERFECT are mutually exclusive: once the guard catches a peak, the samples
+      // reaching the DAC are no longer the ones from the file. `m.over` can latch on a hot moment
+      // before gain reduction starts, so it counts as "guard lit" for the same reason.
+      var guardLit = !!d.limiter_engaged || !!m.over;
       paintPath(d, m, f);
       els.lampPower.classList.toggle('on', state.transport !== 'Stopped');
       // DSD reaching the DAC is the result of filtering, so the transparency lamp stays off even
       // when the device happens to run at the decimator's own rate.
-      els.lampBit.classList.toggle('on', !!f.bit_perfect && !f.dsd);
-      els.lampGuard.classList.toggle('on', !!d.limiter_engaged || !!m.over);
+      els.lampBit.classList.toggle('on', !!f.bit_perfect && !f.dsd && !guardLit);
+      els.lampGuard.classList.toggle('on', guardLit);
       els.lampOverL.classList.toggle('on', m.vu_l > -55);
       els.lampOverR.classList.toggle('on', m.vu_r > -55);
       var ceil = parseFloat(els.limCeil.value || '-1');
@@ -253,12 +257,13 @@
   // the claim being demonstrated rather than asserted.
   function paintPath(d, m, f) {
     var active = state.transport !== 'Stopped';
+    var guardLit = !!d.limiter_engaged || !!m.over;
     els.stDecode.classList.toggle('act', active);
     els.stDecode.classList.toggle('cold', active);
     els.stSrc.classList.toggle('act', active && !!f.resampled);
     els.stTrim.classList.toggle('act', active && !!f.gain_applied);
-    els.stGuard.classList.toggle('act', active && !!f.limiter_engaged);
-    els.stGuard.classList.toggle('red', active && !!f.limiter_engaged);
+    els.stGuard.classList.toggle('act', active && guardLit);
+    els.stGuard.classList.toggle('red', active && guardLit);
     els.stFold.classList.toggle('act', active && !!f.channel_adapted);
     els.stOut.classList.toggle('act', active);
     els.stOut.classList.toggle('cold', active);
@@ -277,7 +282,7 @@
     if (f.dsd) {
       els.stDecode.classList.add('act');
       els.pathTail.textContent = 'DSD \u2192 PCM \u00b7 CIC5 \u00b7 ' + f.source_rate + ' Hz';
-    } else if (f.bit_perfect) {
+    } else if (f.bit_perfect && !guardLit) {
       els.pathTail.textContent = 'bit-exact \u00b7 ' + f.source_rate + ' Hz \u2192 ' + f.device_rate + ' Hz';
     } else if (f.resampled) {
       els.pathTail.textContent = 'polyphase SRC \u00b7 ' + f.source_rate + ' \u2192 ' + f.device_rate + ' Hz';
@@ -1007,6 +1012,7 @@
   demo.snap = function () {
     var a = state.reels[state.album];
     var rate = 96000;
+    var demoGuard = (demo.guarding || 0) < -0.05;
     return {
       deck: {
         transport: demo.playing ? 'Playing' : 'Paused',
@@ -1025,13 +1031,13 @@
         pipeline: {
           resampled: false, gain_applied: Math.abs(parseFloat(els.trim.value)) > 0.001,
           volume_applied: Math.abs(state.volumeDb) > 0.001,
-          limiter_engaged: demo.guarding > 0.05, channel_adapted: false,
-          bit_perfect: !els.limOn.checked && Math.abs(parseFloat(els.trim.value)) < 0.001 &&
+          limiter_engaged: demoGuard, channel_adapted: false,
+          bit_perfect: !demoGuard && Math.abs(parseFloat(els.trim.value)) < 0.001 &&
             Math.abs(state.volumeDb) < 0.001,
           source_rate: rate, device_rate: rate, source_bits: 'S24'
         },
         gain_reduction_db: demo.guarding || 0,
-        limiter_engaged: (demo.guarding || 0) < -0.05
+        limiter_engaged: demoGuard
       },
       meters: {
         vu_l: demo.vuL, vu_r: demo.vuR,

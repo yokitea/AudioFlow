@@ -406,6 +406,15 @@ impl Devices {
     /// device's nominal sample rate, on Windows the audio engine's shared-mode format. `None` when
     /// the backend will not say.
     pub fn current_rate(&self, device_id: &str) -> Option<Hertz> {
+        // ALSA's default output config is a *request* ("what would open if no rate were given"),
+        // not a readback of the clock the stream we just opened is running at. On PipeWire it is
+        // simply the graph's current rate, so a 44.1 kHz plan gets "corrected" to 48 kHz even
+        // though the stream was accepted at 44.1 kHz and is playing at the right pitch. Let the
+        // plan stand: ALSA either opens the requested rate or resamples internally, and a device
+        // that cannot open it fails in build_stream instead of detuning playback.
+        if self.host.id().to_string().eq_ignore_ascii_case("alsa") {
+            return None;
+        }
         let device = self
             .device_by_id(device_id)
             .or_else(|| self.default_device())?;

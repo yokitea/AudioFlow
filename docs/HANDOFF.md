@@ -205,6 +205,50 @@ endpoint default, dan melaporkan `UNDERRUN_FRAMES`. Di mesin ini hardware ALSA s
 PipeWire, jadi yang dipakai endpoint `PipeWire Media Server`; `ALSA lib pcm_dmix... unable to open
 slave` di log adalah suara dari percobaan endpoint hardware yang ditolak, bukan kegagalan playback.
 
+**Terverifikasi 30 Nov 2026 (deck beneran, terpasang):** `.deb` dari draft/CI release di-install di
+mesin ini dan aplikasinya dipakai normal: album 16 track dimuat, PLAY jalan sampai 1:07 dari 69:26,
+VU bergerak, SIG menyala. Screenshot memperlihatkan `SOURCE 16 bit / 44100 Hz`, `RATE 48000 Hz · 2ch`,
+`LATENCY 10 ms`, signal path `DECODE → SRC → TRIM → GUARD → DAC`, `reads 2-5 ms`, ring 250 ms.
+Lampu BIT PERFECT mati karena SRC 44,1→48 k aktif — sesuai kontrak, bukan bug. Ini melengkapi bukti
+Windows dan macOS: ketiga platform sudah pernah dipakai untuk playback nyata.
+
+**Auto-adapt sample rate (30 Nov 2026):** dua hal yang harus beres supaya lampu BIT PERFECT nyala
+untuk file 44,1 k tanpa mengorbankan file 48 k / 96 k:
+
+1. PipeWire jangan dikunci di 48 k. Taruh file di
+   `~/.config/pipewire/pipewire.conf.d/50-audioflow-rates.conf`:
+   ```
+   context.properties = {
+       default.clock.rate          = 48000
+       default.clock.allowed-rates = [ 44100 48000 88200 96000 176400 192000 ]
+   }
+   ```
+   lalu `systemctl --user restart pipewire pipewire-pulse`. Tanpa ini ALSA `default` cuma
+   mengiklankan rate graph saat ini, jadi file 44,1 k selalu kena SRC.
+2. `Devices::current_rate()` jangan memperlakukan `default_output_config()` ALSA sebagai clock yang
+   sedang berjalan — itu cuma permintaan/config default (di PipeWire = rate graph), bukan hasil
+   baca stream yang baru dibuka. Sekarang fungsi itu balik `None` kalau host-nya `alsa`
+   (case-insensitive: `HostId` cpal menampilkan `"alsa"`, bukan `"ALSA"`), jadi rencana yang sudah
+   tepat tidak di-"koreksi" ke 48 k. Aman: ALSA baik membuka rate yang diminta maupun menolak di
+   `build_stream`; tidak ada kasus pitch naik seperti di CoreAudio/WASAPI.
+
+Terverifikasi dengan tiga tone buatan (ffmpeg, 44,1/48/96 k): `device == source`,
+`resampled=false`, `UNDERRUN_FRAMES=0`, dan `play` melaporkan `BIT-PERFECT`. `cargo fmt`,
+`cargo clippy -D warnings`, dan 69 test masih hijau. Catatan: `.deb` yang terpasang dari release
+`v0.1.0-linux` masih binary lama — perlu build/install ulang supaya perbaikan ini kena.
+
+**Lampu BIT PERFECT vs LIMIT nyala bareng (30 Nov 2026):** dua sebab. (1) `build_for` menghitung
+`bit_perfect` pakai `config.is_passive()` yang mensyaratkan guard **disabled**, sementara
+`refresh_facts` (setelah seek/config) cuma mensyaratkan guard **tidak engaged** — jadi lampu
+berubah sendiri untuk audio yang sama. Sekarang keduanya pakai definisi yang sama: tidak ada
+resample / trim / volume / channel fold / gain reduction, dan guard yang armed tapi idle tidak
+mengubah sampel. (2) `status.facts` di-refresh oleh feeder hanya saat config/seek/ganti track,
+sedangkan limiter bisa engage di callback; `Player::live_facts()` sekarang menggabungkan flag
+`limiter_engaged` yang live di `deck_state()`, `facts()`, dan `is_bit_perfect()`. Di `deck.js`,
+lampu BIT PERFECT juga mensyaratkan `!guardLit` (`limiter_engaged || m.over`) dan path strip tidak
+lagi bilang "bit-exact" saat guard menyala; mode demo ikut diselaraskan. Diuji dengan tone f32
+amplitudo 2.0: `GR -4.41 dB` dan `play` bilang `processed`, bukan `BIT-PERFECT`.
+
 Di macOS:
 
 ```bash

@@ -234,8 +234,18 @@ untuk file 44,1 k tanpa mengorbankan file 48 k / 96 k:
 
 Terverifikasi dengan tiga tone buatan (ffmpeg, 44,1/48/96 k): `device == source`,
 `resampled=false`, `UNDERRUN_FRAMES=0`, dan `play` melaporkan `BIT-PERFECT`. `cargo fmt`,
-`cargo clippy -D warnings`, dan 69 test masih hijau. Catatan: `.deb` yang terpasang dari release
-`v0.1.0-linux` masih binary lama — perlu build/install ulang supaya perbaikan ini kena.
+`cargo clippy -D warnings`, dan 69 test masih hijau. Asset Linux di release `v0.1.0-linux` sudah
+di-refresh dari commit `17d4152` (`.deb`, `.rpm`, `.AppImage`, `.tar.gz`, `PKGBUILD`, `SRCINFO`),
+jadi tidak ada lagi binary lama di sana.
+
+Jebakan build AppImage lokal tanpa sudo: `linuxdeploy` plugin GTK membaca path dari `.pc`; kalau
+prefix-nya masih di sysroot `/tmp/opencode/sysroot/usr`, plugin menghitung path relatif dari
+`crates/app` dan gagal (`failed to run linuxdeploy`, `cp: cannot stat ...gtk-3.0`). Sebelum bundling,
+patches sementara `prefix=` di semua `.pc` sysroot jadi `/usr`, dan set
+`CPATH=$SYS/usr/include:$SYS/usr/lib/x86_64-linux-gnu/glib-2.0/include` serta
+`LIBRARY_PATH=$SYS/usr/lib/x86_64-linux-gnu` supaya rebuild tetap menemukan header/library.
+Setelah selesai, kembalikan prefix ke sysroot. Tanpa trik ini `cargo tauri build --bundles appimage`
+selalu gagal di mesin ini (CI tidak kena karena paket `-dev` asli terpasang di `/usr`).
 
 **Lampu BIT PERFECT vs LIMIT nyala bareng (30 Nov 2026):** dua sebab. (1) `build_for` menghitung
 `bit_perfect` pakai `config.is_passive()` yang mensyaratkan guard **disabled**, sementara

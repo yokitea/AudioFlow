@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 
-use crate::device::{carries_losslessly, DeviceInfo, Devices, Plan};
+use crate::device::{carries_losslessly, is_supported_output_format, DeviceInfo, Devices, Plan};
 use crate::error::{EngineError, Result};
 use crate::meter::{MeterBank, MeterCells};
 use crate::model::{
@@ -697,11 +697,19 @@ fn build_stream(
             )
         };
     }
+    // Planner and arming must agree on the format set; see device::is_supported_output_format.
+    debug_assert!(
+        is_supported_output_format(plan.sample_format),
+        "{} was planned but cannot be armed",
+        plan.sample_format
+    );
     use cpal::SampleFormat::*;
     match plan.sample_format {
         F32 => arm_call!(f32),
+        F64 => arm_call!(f64),
         I16 => arm_call!(i16),
         I32 => arm_call!(i32),
+        I64 => arm_call!(i64),
         other => Err(EngineError::Stream(format!(
             "sample format {other:?} is not supported by the deck"
         ))),

@@ -147,6 +147,7 @@ fn best_fallback_rate(candidates: &[Hertz], source: Hertz) -> Option<Hertz> {
 fn fmt_name(sf: SampleFormat) -> String {
     match sf {
         SampleFormat::F32 => "F32".to_string(),
+        SampleFormat::F64 => "F64".to_string(),
         SampleFormat::I8 => "S8".to_string(),
         SampleFormat::I16 => "S16".to_string(),
         SampleFormat::I32 => "S32".to_string(),
@@ -156,23 +157,72 @@ fn fmt_name(sf: SampleFormat) -> String {
     }
 }
 
+/// Formats the deck can actually hand to `build_output_stream`. Keep this in sync with the match
+/// in [`crate::player::build_stream`]: a format that is planned but not armed turns into a
+/// "sample format … is not supported by the deck" error at `load_reel`, i.e. the album never plays.
+/// WASAPI endpoints on Windows do advertise F64, so it has to be a real endpoint, not a ranking
+/// quirk that happens to lose on machines with an F32 config as well.
+pub fn is_supported_output_format(sf: SampleFormat) -> bool {
+    matches!(
+        sf,
+        SampleFormat::F32
+            | SampleFormat::F64
+            | SampleFormat::I16
+            | SampleFormat::I32
+            | SampleFormat::I64
+    )
+}
+
 /// Preferred sample-format order: float first (native on CoreAudio and on WASAPI shared mode),
 /// then the widest integer the device offers, so 24-bit material reaches a 32-bit container
 /// without being squashed into 16 bits.
 /// Order the sample formats by how much of the source they can carry without loss.
 ///
 /// f32 is first because the engine's internal representation is f32 and every integer width up to
-/// 24 bits maps into it exactly, so an f32 endpoint costs nothing. 32-bit integer is last-resort:
-/// it is the one width that cannot survive the f32 round trip, and the engine then has to take a
-/// separate passthrough path instead of the normal one.
+/// 24 bits maps into it exactly, so an f32 endpoint costs nothing. f64 costs no precision either —
+/// every f32 is exactly representable in f64 — but doubles the bytes crossing the bus, so it sits
+/// behind the integer widths the deck can drive. 32-bit integer is before f64 because it is a
+/// native endpoint for 24-bit material; widths the deck cannot arm at all are last and are filtered
+/// out before scoring.
 fn prefer_format(sf: SampleFormat) -> u8 {
     match sf {
         SampleFormat::F32 => 0,
         SampleFormat::I32 => 1,
         SampleFormat::I16 => 2,
         SampleFormat::I64 => 3,
+        SampleFormat::F64 => 4,
         _ => 9,
     }
+}
+
+/// Fallback when no advertised range can carry the source rate: prefer the device's own default,
+/// but never plan a format `build_stream` cannot arm. Some Windows endpoints report a default
+/// config in a format outside the deck's set while still offering a usable one in their ranges.
+fn usable_default_config(
+    device: &cpal::Device,
+    cfgs: &[SupportedStreamConfigRange],
+) -> Result<SupportedStreamConfig> {
+    if let Ok(cfg) = device.default_output_config() {
+        if is_supported_output_format(cfg.sample_format()) {
+            return Ok(cfg);
+        }
+    }
+    let mut best: Option<(u8, SupportedStreamConfig)> = None;
+    for c in cfgs {
+        if !is_supported_output_format(c.sample_format()) {
+            continue;
+        }
+        let Some(c2) = c.try_with_sample_rate(c.min_sample_rate()) else {
+            continue;
+        };
+        let rank = prefer_format(c2.sample_format());
+        if best.as_ref().is_none_or(|(b, _)| rank < *b) {
+            best = Some((rank, c2));
+        }
+    }
+    best.map(|(_, c)| c).ok_or_else(|| {
+        EngineError::Device("no output config in a supported sample format".to_string())
+    })
 }
 
 pub struct Devices {
@@ -312,6 +362,9 @@ impl Devices {
         // 192 kHz file when 96 kHz — an exact 2:1 — was sitting in the same device's list.
         let mut cands: Vec<(u64, SupportedStreamConfig, bool)> = Vec::new();
         for c in cfgs.iter() {
+            if !is_supported_output_format(c.sample_format()) {
+                continue;
+            }
             let min = c.min_sample_rate();
             let max = c.max_sample_rate();
             let (rate, exact) = if source_rate >= min && source_rate <= max {
@@ -343,9 +396,7 @@ impl Devices {
         cands.sort_by_key(|(s, _, _)| *s);
         let chosen: SupportedStreamConfig = match cands.into_iter().next() {
             Some((_, c, _)) => c,
-            None => device
-                .default_output_config()
-                .map_err(|e| EngineError::Device(format!("default config: {e}")))?,
+            None => usable_default_config(&device, &cfgs)?,
         };
         let plan = make_plan(&device, id, desc_name, &chosen, source_rate, bits);
         Ok(plan)
@@ -389,30 +440,41 @@ impl Devices {
         let id = device.id().map(|i| i.to_string()).unwrap_or_default();
 
         // Prefer a supported configuration that can carry the pinned rate with the source's channel
-        // count; if the device cannot, fall back to its current default and keep the rate.
-        let mut pick: Option<SupportedStreamConfig> = None;
-        let mut any: Option<SupportedStreamConfig> = None;
+        // count. Rank formats as well as channels: taking the first range used to pick F64 on a
+        // Windows endpoint that also offered F32, and the deck then refused to arm the stream.
+        let mut pick: Option<(u64, SupportedStreamConfig)> = None;
+        let mut any: Option<(u64, SupportedStreamConfig)> = None;
         let ranges: Vec<SupportedStreamConfigRange> = device
             .supported_output_configs()
             .map(|i| i.collect())
             .unwrap_or_default();
         for c in ranges.iter() {
-            let c2 = match c.try_with_sample_rate(rate) {
-                Some(c2) => c2,
-                None => continue,
-            };
-            if any.is_none() {
-                any = Some(c2);
+            if !is_supported_output_format(c.sample_format()) {
+                continue;
             }
-            if c2.channels() == source_channels {
-                pick = Some(c2);
+            let ranked = |c2: SupportedStreamConfig| {
+                let ch = if c2.channels() == source_channels {
+                    0
+                } else {
+                    1000
+                };
+                ch + prefer_format(c2.sample_format()) as u64
+            };
+            if let Some(c2) = c.try_with_sample_rate(rate) {
+                let score = ranked(c2);
+                if pick.as_ref().is_none_or(|(best, _)| score < *best) {
+                    pick = Some((score, c2));
+                }
+            } else if let Some(c2) = c.try_with_sample_rate(c.min_sample_rate()) {
+                let score = ranked(c2);
+                if any.as_ref().is_none_or(|(best, _)| score < *best) {
+                    any = Some((score, c2));
+                }
             }
         }
         let chosen = match pick.or(any) {
-            Some(c) => c,
-            None => device
-                .default_output_config()
-                .map_err(|e| EngineError::Device(format!("default config: {e}")))?,
+            Some((_, c)) => c,
+            None => usable_default_config(&device, &ranges)?,
         };
         let mut plan = make_plan(&device, id, desc_name, &chosen, source_rate, bits);
         plan.config.sample_rate = rate;
@@ -459,8 +521,8 @@ fn make_plan(
 /// Sample width the plan can carry without rounding, given a source bit depth.
 pub fn carries_losslessly(plan: &Plan, bits: BitDepth) -> bool {
     match plan.sample_format {
-        // f32 holds every 16/20/24 bit integer exactly
-        SampleFormat::F32 => bits.is_f32_exact(),
+        // f32 holds every 16/20/24 bit integer exactly; f64 widens that f32 exactly.
+        SampleFormat::F32 | SampleFormat::F64 => bits.is_f32_exact(),
         SampleFormat::I32 | SampleFormat::I64 => true,
         SampleFormat::I16 => matches!(bits, BitDepth::S16),
         _ => false,
@@ -532,5 +594,47 @@ mod tests {
     fn cross_family_source_still_picks_a_real_rate() {
         assert_eq!(best_fallback_rate(&[32000, 44100], 48000), Some(44100));
         assert_eq!(best_fallback_rate(&[48000], 44100), Some(48000));
+    }
+
+    #[test]
+    fn f64_is_a_real_endpoint_but_loses_to_f32() {
+        // The Windows CI runner reports F64 on its virtual endpoint. It must be planned *and*
+        // armed by the player instead of producing "sample format F64 is not supported".
+        assert!(is_supported_output_format(SampleFormat::F64));
+        assert!(prefer_format(SampleFormat::F32) < prefer_format(SampleFormat::F64));
+        assert!(prefer_format(SampleFormat::F64) < 9);
+        for bad in [
+            SampleFormat::I8,
+            SampleFormat::U8,
+            SampleFormat::U16,
+            SampleFormat::I24,
+            SampleFormat::DsdU8,
+        ] {
+            assert!(
+                !is_supported_output_format(bad),
+                "{bad:?} must not be planned"
+            );
+        }
+    }
+
+    #[test]
+    fn f64_endpoint_keeps_the_bit_perfect_reading() {
+        let plan = Plan {
+            device_id: String::new(),
+            device_name: "virtual".to_string(),
+            config: StreamConfig {
+                channels: 2,
+                sample_rate: 48_000,
+                buffer_size: cpal::BufferSize::Default,
+            },
+            sample_format: SampleFormat::F64,
+            rate: 48_000,
+            channels: 2,
+            source_rate: 48_000,
+            needs_resample: false,
+            bits: BitDepth::S24,
+        };
+        assert!(carries_losslessly(&plan, BitDepth::S24));
+        assert!(carries_losslessly(&plan, BitDepth::S16));
     }
 }

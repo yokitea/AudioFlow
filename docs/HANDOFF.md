@@ -2,7 +2,8 @@
 
 Catatan serah-terima buat siapa pun (termasuk aku sendiri enam bulan lagi) yang mau lanjut nambah
 fitur. Isinya: di mana kodenya, aturan yang jangan dilanggar, cara verifikasi di deck beneran, dan
-jebakan yang sudah makan waktu. Ditulis 29 Nov 2026, di commit `1935ade`, rilis `v0.1.0`.
+jebakan yang sudah makan waktu. Ditulis 29 Nov 2026, diperbarui 30 Nov 2026 di checkout Windows
+`D:\AudioFlow` (rilis `v0.1.0`; perubahan terakhir: perbaikan F64 + catatan build Windows).
 
 > **Update audit 29 Nov 2026:** seek tidak lagi membuang frame lama secara realtime. Feeder naikkan
 > `flush_seq`, callback membuang seluruh isi ring dalam satu callback lalu meng-ack lewat
@@ -14,6 +15,14 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026, di commit `1935ade`, rilis 
 > callback **dan** durasi IO — lock-free, dua atomic add di audio path. Ringkasan histogram ke log
 > maksimal sekali per detik kalau bucket di atas jitter normal bergerak, dan tampil sebagai
 > `jitter`/`reads` di path strip. Jarum VU sudah balik ke -144 dB saat STOP.
+>
+> **Update 30 Nov 2026 (build Windows + F64):** checkout sekarang di `D:\AudioFlow` (NTFS, bukan
+> `/Volumes/krupuk`). Build dan jalanin dari PowerShell pakai `cargo` langsung; script `.sh` butuh
+> Git Bash. Endpoint WASAPI di runner Windows CI mengiklan format `F64`, yang dulu bikin `load_reel`
+> gagal dengan `sample format F64 is not supported by the deck`. Sekarang `device.rs` membuang
+> format yang tidak bisa di-arm dan `player.rs` meng-arm F64 (plus I64) lewat konversi dari f32;
+> f32→f64 itu eksak, jadi lampu BIT PERFECT tetap jujur. Dijaga test
+> `f64_is_a_real_endpoint_but_loses_to_f32` dan `f64_endpoint_keeps_the_bit_perfect_reading`.
 
 ## Status
 
@@ -93,26 +102,61 @@ Preferensi disimpan di `app_config_dir()/audioflow.json` (tulis-lalu-rename, bia
 
 ## Build, test, jalankan
 
+Di mesin ini (Windows, PowerShell, dari `D:\AudioFlow`):
+
+```powershell
+cargo test -p audioflow-engine --release       # 34 unit test + integration test, tanpa device
+cargo fmt --all --check
+cargo clippy -p audioflow-engine --all-targets -- -D warnings
+cargo build -p audioflow-app                   # binary: target\debug\audioflow-app.exe
+.\target\debug\audioflow-app.exe               # jalanin deck dari source
+
+# installer Windows (butuh tauri-cli 2)
+cargo install tauri-cli --version "^2" --locked
+cargo tauri build --ci --bundles msi,nsis       # CI pakai perintah yang sama
+```
+
+`cargo test -p audioflow-engine --release` sudah hijau di sini; tiga test `flac_library` tetap
+di-ignore kalau tidak ada `AUDIOFLOW_TEST_DIR` (folder FLAC asli). Cek endpoint/format yang
+dilaporkan Windows dengan `cargo run -p audioflow-engine --example devices` — di situ kelihatan
+kalau DAC/virtual device mengiklan `F64`.
+
+Script bash masih ada dan tetap dipakai di macOS/Linux:
+
 ```bash
 ./scripts/dev.sh                     # lib test engine lalu jalanin deck dari source
 ./scripts/verify.sh                  # klaim di README dicek
 cargo test --workspace --features audioflow-engine/output
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
-npx --yes @tauri-apps/cli@2 build --bundles app,dmg   # installer host ini
+npx --yes @tauri-apps/cli@2 build --bundles app,dmg   # installer macOS
 ```
 
-Catatan lingkungan (mesin ini, Intel):
+Catatan lingkungan:
 
-- Repo ada di `/Volumes/krupuk` (ExFAT/NTFS), jadi `CARGO_TARGET_DIR=$HOME/.cache/audioflow-target`.
-  `scripts/dev.sh` sudah mengaturnya untuk path `/Volumes/*`.
-- `rustc` yang dipakai PATH bisa jadi punya Homebrew (`/usr/local/bin/rustc`), yang **tidak** kenal
-  `rustup target add`. Untuk cross-build ke `aarch64-apple-darwin` pakai
-  `PATH="$HOME/.cargo/bin:$PATH"` supaya yang dipakai toolchain rustup.
-- Test `flac_library` di-ignore kalau tidak ada `AUDIOFLOW_TEST_DIR` (folder FLAC asli).
+- **Windows ini:** repo di `D:\AudioFlow` (NTFS). Git bisa menolak dengan `detected dubious
+  ownership` karena filesystem tidak menyimpan ownership; pakai
+  `git -c safe.directory=D:/AudioFlow <perintah>` (atau daftarkan sekali di config global). Target
+  build default `D:\AudioFlow\target`, tidak perlu trik ExFAT seperti di bawah. Script `*.sh`
+  butuh Git Bash; dari PowerShell pakai perintah `cargo` di atas.
+- **Mesin macOS lama (Intel):** repo ada di `/Volumes/krupuk` (ExFAT/NTFS), jadi
+  `CARGO_TARGET_DIR=$HOME/.cache/audioflow-target`. `scripts/dev.sh` sudah mengaturnya untuk path
+  `/Volumes/*`. `rustc` di PATH bisa jadi punya Homebrew (`/usr/local/bin/rustc`), yang **tidak**
+  kenal `rustup target add`; untuk cross-build ke `aarch64-apple-darwin` pakai
+  `PATH="$HOME/.cargo/bin:$PATH"`.
 
 ## Verifikasi di deck beneran
 
 Yang tidak boleh dilewat: fitur transport harus dicoba di aplikasi yang benar-benar bunyi.
+
+Di Windows jalanin `.\target\debug\audioflow-app.exe` dengan `$env:RUST_LOG='info'`, atur jendela
+dan klik manual — tidak ada `osascript`/`screencapture` di sini. Kalau UI beku, ambil dump lewat
+Task Manager → Create dump file dan cari thread `af-engine` (download Symbols tidak diperlukan
+untuk melihat apakah feeder macet).
+
+**Terverifikasi 30 Nov 2026:** build debug Windows lokal dijalankan, album dimuat, dan playback
+terdengar — jadi jalur F64 sudah terbukti di deck beneran, bukan cuma di test.
+
+Di macOS:
 
 ```bash
 # jalanin build debug, atur jendela, lihat UI
@@ -154,6 +198,14 @@ screencapture -x -R0,25,1180,820 /tmp/shot.png
   lari 20x lebih cepat dari device. Batasnya harus dicek dengan `queued >= ahead_frames`.
 - **Label track bisa melompat 12 detik lebih awal** kalau batas track dihitung dari cursor decoder;
   sekarang dari posisi album.
+- **F64 di endpoint Windows.** Runner CI Windows mengiklan konfigurasi `F64`; planner dulu bisa
+  memilihnya, sementara `build_stream` cuma punya arm F32/I16/I32 (I64 ada di ranking tapi juga
+  tidak di-arm). Hasilnya `load_reel` gagal sebelum satu sampel pun keluar:
+  `sample format F64 is not supported by the deck`. Sekarang satu daftar
+  (`device::is_supported_output_format`) dipakai planner dan build_stream: format yang tak bisa
+  di-arm dibuang, F64/I64 di-arm lewat `FromSample<f32>`, dan f32→f64 eksak jadi BIT PERFECT tidak
+  berubah. `plan_pinned` juga tidak lagi mengambil range pertama secara buta. Dijaga test
+  `f64_is_a_real_endpoint_but_loses_to_f32` dan `f64_endpoint_keeps_the_bit_perfect_reading`.
 
 ## Yang masih terbuka
 
@@ -173,9 +225,12 @@ screencapture -x -R0,25,1180,820 /tmp/shot.png
   - Jalur lokal tanpa Developer ID: `dist/AudioFlow_0.1.0_installer.pkg` minta password lewat
     Installer, lalu `postinstall` (root) menghapus `com.apple.quarantine` dari `/Applications/AudioFlow.app`.
     `spctl --add` **sudah tidak didukung di macOS 15** (`no longer supported`), jadi jangan pakai itu.
-    `dist/AudioFlow_0.1.0_x64_adhoc.dmg` + `dist/README.txt` ada sebagai alternatif.
+    `dist/AudioFlow_0.1.0_x64.dmg` + `dist/README.txt` ada sebagai alternatif (nama di repo sekarang
+    tanpa `_adhoc`).
 - **DMG macOS dibangun lokal**, bukan di CI, karena butuh dua target. Kalau mau otomatis, tambah
   job macOS dengan `rustup target add` untuk keduanya.
+- **Installer Windows belum di-sign** (`.msi`/NSIS dari CI), jadi SmartScreen tetap muncul sampai
+  ada code-signing certificate. Ini terpisah dari bug F64 yang sudah diperbaiki di atas.
 - **Peringatan library**: `The Art of Tea.cue` menunjuk `01 Nightmoves.wav` yang tidak ada; parser
   memperingatkan dan jatuh ke file yang ada.
 - **Codec yang belum ada**: WavPack (`.wv`), Monkey's Audio (`.ape`), Opus (`.opus`), CAF (`.caf`),
@@ -219,6 +274,9 @@ git tag -f v0.1.0 HEAD && git push -f origin v0.1.0      # CI: test 3 OS → ins
 gh release upload v0.1.0 <kedua dmg> --clobber            # DMG macOS dari lokal
 gh release edit v0.1.0 --notes-file notes.md --draft=false --latest
 ```
+
+Installer Windows (`.msi`/NSIS `.exe`) dihasilkan CI dari tag `v*`; dari mesin ini build lokalnya
+dengan `cargo tauri build --ci --bundles msi,nsis` (lihat bagian Build).
 
 `gh` login: `yokitea`, remote `git@github.com:yokitea/AudioFlow.git`. Catatan rilis ditulis dalam
 bahasa Indonesia, jujur soal penyebab dan batasannya.

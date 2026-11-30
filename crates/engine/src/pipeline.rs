@@ -107,10 +107,6 @@ pub enum Cmd {
         track: usize,
         frame: u64,
     },
-    /// Re-decode the buffered audio at the current gain without moving the transport. A plain
-    /// config update only affects blocks decoded from then on, so a knob change stays inaudible
-    /// for the whole 12 s read-ahead. The target is where the listener is right now.
-    Relevel,
     Config(EngineConfig),
 }
 
@@ -133,6 +129,10 @@ pub struct FeedStatus {
     pub limiter_red_db: AtomicU32,
     pub limiter_in_tp_db: AtomicU32,
     pub limiter_engaged: AtomicBool,
+    /// Linear gain of the listening knob, owned by the UI thread and read by the audio callback.
+    /// Applied at the very end so turning the knob never has to flush the read-ahead or restart
+    /// the decoder — the way an analog level control behaves.
+    pub volume_gain: AtomicU32,
     pub caught_peaks: AtomicU64,
     /// Device frames the callback had to pad with silence because the ring was short. This is the
     /// number that turns "the feed thread is too slow" into something visible: a callback rate of
@@ -191,6 +191,7 @@ impl FeedStatus {
             limiter_red_db: AtomicU32::new(0.0f32.to_bits()),
             limiter_in_tp_db: AtomicU32::new((-144.0f32).to_bits()),
             limiter_engaged: AtomicBool::new(false),
+            volume_gain: AtomicU32::new(1.0f32.to_bits()),
             caught_peaks: AtomicU64::new(0),
             underrun_frames: AtomicU64::new(0),
             rewarm: AtomicBool::new(false),
@@ -231,6 +232,16 @@ impl FeedStatus {
         self.seq_written
             .load(Ordering::Relaxed)
             .saturating_sub(self.seq_consumed.load(Ordering::Relaxed))
+    }
+
+    /// Set the listening gain from the UI thread. One relaxed store; the next callback picks it up.
+    pub fn set_volume_db(&self, db: f32) {
+        self.volume_gain
+            .store(db_to_lin(db).to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn volume_gain(&self) -> f32 {
+        f32::from_bits(self.volume_gain.load(Ordering::Relaxed))
     }
 
     pub fn reset_meters(&self) {
@@ -369,27 +380,6 @@ pub fn run(mut f: Feeder) {
                         limiter.set_lookahead_ms(cfg.lookahead_ms);
                     }
                     refresh_facts(&status, &f.config, resampler.is_some(), &limiter);
-                }
-                Cmd::Relevel => {
-                    // Hand the control loop a normal seek to the frame the listener hears now.
-                    // The config was applied by the preceding Cmd::Config, so the re-decoded
-                    // blocks carry the new gain; the shared seek path also flushes the ring and
-                    // resets the guard, which is exactly what a level change needs.
-                    let pos = status.pos.load(Ordering::Relaxed);
-                    let starts = status.starts.lock().clone();
-                    let mut track = 0usize;
-                    for (i, &s) in starts.iter().enumerate() {
-                        if pos >= s {
-                            track = i;
-                        }
-                    }
-                    let base = starts.get(track).copied().unwrap_or(0);
-                    let src = current
-                        .as_ref()
-                        .map(|s| s.sample_rate())
-                        .unwrap_or(cur_rate);
-                    let frame = frames_at(pos.saturating_sub(base), f.device_rate, src);
-                    deferred = Some(Cmd::Seek { track, frame });
                 }
                 Cmd::Seek { track, frame } => {
                     let track = track.min(f.reel.len().saturating_sub(1));
@@ -645,7 +635,7 @@ pub fn run(mut f: Feeder) {
                             // Handing the command back to the top of the loop is the only way
                             // to honour it: consuming it here and breaking would swallow the
                             // seek and leave the deck at EOF instead.
-                            Cmd::Seek { .. } | Cmd::Relevel | Cmd::Config(_) => {
+                            Cmd::Seek { .. } | Cmd::Config(_) => {
                                 deferred = Some(cmd);
                                 break;
                             }
@@ -677,10 +667,10 @@ pub fn run(mut f: Feeder) {
             continue;
         }
 
-        // Trim and volume are both plain gain into the guard, so they are one multiply per sample.
-        // The guard therefore sees the level actually sent: with the knob down it stays out of the
-        // way, and at unity it still protects the ceiling.
-        let gain_db = f.config.trim_db + f.config.volume_db;
+        // Trim is the only gain the feeder applies. The listening knob lives in the callback so a
+        // drag is heard at once without re-decoding; because it can only attenuate, the guard here
+        // still sees the loudest signal the DAC could receive and its ceiling stays conservative.
+        let gain_db = f.config.trim_db;
         if gain_db.abs() > 1e-6 {
             let g = db_to_lin(gain_db);
             for v in staged.iter_mut().take(out_frames * ch) {

@@ -94,6 +94,7 @@ fn played_at(volume_db: f32) -> (Vec<f32>, Vec<f32>, Arc<FeedStatus>) {
         capacity_samples,
     } = RingHandles::new(CH, pipeline::ring_capacity(RATE, 120));
     let status = FeedStatus::new();
+    status.set_volume_db(volume_db);
     let (ctx, crx) = mpsc::channel::<Cmd>();
     let config = EngineConfig {
         limiter_enabled: false,
@@ -146,6 +147,14 @@ fn played_at(volume_db: f32) -> (Vec<f32>, Vec<f32>, Arc<FeedStatus>) {
     }
     let _ = ctx.send(Cmd::Quit);
     let _ = h.join();
+    // The callback applies the listening gain on the frames it hands to the device. This test
+    // drains the ring directly, so apply the same atomic gain here to measure what the DAC sees.
+    let gain = status.volume_gain();
+    if gain != 1.0 {
+        for s in &mut got {
+            *s *= gain;
+        }
+    }
     (got, reference(&t), status)
 }
 

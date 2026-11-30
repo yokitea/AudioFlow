@@ -192,6 +192,7 @@ impl Player {
     ) -> Result<PipelineParts> {
         let dch = plan.channels as usize;
         let status = FeedStatus::new();
+        status.set_volume_db(self.config.volume_db);
         status.device_rate.store(plan.rate, Ordering::Relaxed);
         status
             .channels
@@ -445,13 +446,12 @@ impl Player {
             return Ok(());
         }
         self.config.volume_db = db;
-        self.send(Cmd::Config(self.config)).ok();
-        // A config update alone only reaches blocks decoded from now on; the 12 s read-ahead
-        // would keep playing at the old level. Rewind the feeder to the audible frame so the
-        // knob is heard immediately, without touching the transport.
-        if self.status.is_some() {
-            self.send(Cmd::Relevel).ok();
+        // The gain lives in the callback as a single atomic. A knob move is heard on the very next
+        // period: no flush, no seek, no decoder restart, and the transport is never touched.
+        if let Some(st) = self.status.as_ref() {
+            st.set_volume_db(db);
         }
+        self.send(Cmd::Config(self.config)).ok();
         Ok(())
     }
 
@@ -462,6 +462,9 @@ impl Player {
         cfg.volume_db = volume_db_clamped(cfg.volume_db);
         let buffer_changed = cfg.buffer_ms != self.config.buffer_ms;
         self.config = cfg;
+        if let Some(st) = self.status.as_ref() {
+            st.set_volume_db(cfg.volume_db);
+        }
         self.send(Cmd::Config(cfg)).ok();
         if buffer_changed {
             let (track, frame) = self.current_position();
@@ -905,6 +908,15 @@ fn callback<T>(
     }
     st.ring_fill_frames
         .store((cons.slots() / ch.max(1)) as u32, Ordering::Relaxed);
+
+    // Listening gain is applied here, on the exact frames leaving the deck, so a knob move is
+    // audible in the next callback. The meters below therefore read what the listener hears.
+    let gain = st.volume_gain();
+    if gain != 1.0 {
+        for v in cb.inter[..frames * ch].iter_mut() {
+            *v *= gain;
+        }
+    }
     for f in 0..frames {
         for c in 0..ch {
             data[(at + f) * ch + c] = T::from_sample(cb.inter[f * ch + c]);

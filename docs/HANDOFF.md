@@ -87,8 +87,11 @@ scripts/                dev.sh, verify.sh, build.sh
 6. **Bit perfect itu bacaan, bukan janji.** Setiap stage default transparan; `PipelineFacts`
    melaporkan stage mana yang benar-benar mengubah sampel, dan lampu BIT PERFECT membaca itu.
    Jangan tambah stage yang mengubah sampel tanpa melaporkannya.
-7. **Volume itu gain di engine, sebelum guard.** Jangan pernah menyentuh mixer OS: guard harus
-   melindungi level yang benar-benar keluar, dan meter membaca setelah knob.
+7. **Volume itu gain di engine, bukan mixer OS.** Sejak 30 Nov 2026 gain knob diterapkan di audio
+   callback (atomic `FeedStatus::volume_gain`) supaya drag langsung terdengar tanpa seek/flush;
+   `trim_db` tetap diterapkan feeder sebelum guard. Karena knob hanya attenuasi, guard melihat level
+   sebelum attenuasi dan ceiling-nya konservatif. Meter membaca setelah knob. Jangan kembalikan
+   volume ke jalur dekode / pakai seek untuk perubahan level.
 8. **UI tidak di-build.** `crates/app/build.rs` men-stamp isi `ui/` ke build environment supaya
    mengubah HTML/CSS/JS memicu relink; tanpa itu `tauri::generate_context!` akan diam-diam
    mengirim salinan lama.
@@ -238,14 +241,25 @@ Terverifikasi dengan tiga tone buatan (ffmpeg, 44,1/48/96 k): `device == source`
 di-refresh dari commit `17d4152` (`.deb`, `.rpm`, `.AppImage`, `.tar.gz`, `PKGBUILD`, `SRCINFO`),
 jadi tidak ada lagi binary lama di sana.
 
-**Knob volume terasa 12 detik kemudian (30 Nov 2026):** `Player::set_volume()` cuma mengirim
-`Cmd::Config`, dan gain diterapkan di feeder saat mendekode. Audio yang sudah menunggu di read-ahead
-`AHEAD_MS` (12 detik) masih memakai gain lama, jadi meter dan suara baru berubah setelah buffer itu
-habis — terlihat seperti knob mati. Sekarang `set_volume` mengirim `Cmd::Relevel` setelah `Config`;
-feeder menerjemahkannya jadi seek ke frame yang sedang didengar (`status.pos` → track dari `starts`
-→ `frames_at`), memakai jalur seek yang sudah ada (flush ring + reset guard + dekode ulang). Tidak
-menyentuh transport, jadi knob saat pause tidak memulai playback. Terukur: VU −24,1 dBFS → −76,4
-dalam 0,6 detik dan −84 dBFS setelah 2,1 detik ( −60 dB dari sumber ), transport tetap `Playing`.
+**Knob volume: 12 detik baru terdengar, lalu putus-putus, lalu muter ulang (30 Nov 2026).** Tiga
+iterasi, dua jalan buntu yang jangan diulang:
+
+1. `set_volume` hanya mengirim `Cmd::Config`, sedangkan gain diterapkan feeder saat mendekode.
+   Read-ahead 12 detik masih berisi audio dengan gain lama, jadi knob terasa mati sampai buffer habis.
+2. Percobaan `Cmd::Relevel` (seek ke frame yang sedang didengar setelah config) memang mempercepat
+   efek, tapi **salah arah**: tiap perubahan saat drag memicu flush + seek, jadi musik putus dan saat
+   dilepas sempat memutar ulang dari awal. Jangan pakai seek untuk kontrol level.
+3. Solusi final: volume tidak lagi diterapkan di feeder. `FeedStatus::volume_gain` adalah satu
+   `AtomicU32` yang ditulis UI thread dan dibaca audio callback; `set_volume`/`set_config` hanya
+   satu relaxed store plus `Cmd::Config` untuk facts. Callback mengalikannya ke frame tepat sebelum
+   ditulis ke device dan sebelum `MeterBank`, jadi perubahan terdengar pada perioda berikutnya.
+   Feeder tetap memakai `trim_db` saja. Karena knob hanya attenuasi, guard di feeder melihat level
+   paling keras yang mungkin sampai ke DAC — ceiling-nya jadi konservatif, bukan bohong.
+
+Diuji dengan lima perubahan berurutan 100 ms (−6 … −40 dB, simulasi drag): VU −24,1 → −59,4,
+`transport == Playing`, posisi maju 53 248 → 93 184 frame (tidak ada restart), track tetap 0.
+Tes `tests/volume.rs` sekarang menerapkan `status.volume_gain()` di helper drain ring supaya tetap
+mengukur apa yang dikirim ke DAC.
 
 Jebakan build AppImage lokal tanpa sudo: `linuxdeploy` plugin GTK membaca path dari `.pc`; kalau
 prefix-nya masih di sysroot `/tmp/opencode/sysroot/usr`, plugin menghitung path relatif dari

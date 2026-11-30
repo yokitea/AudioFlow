@@ -341,7 +341,7 @@ Hasil bundle pacman **bukan** `.pkg.tar.zst`, melainkan `AudioFlow_0.1.0_x86_64.
 artifact butuh `include-hidden-files: true` kalau tidak `.SRCINFO` hilang. Dua jebakan versi:
 `tauri-build` yang ter-pin (2.7.6) memakai `tauri-utils ~2.10.4`, yang belum punya field
 `bundle.linux.pacman`; jangan tambahkan field itu ke `tauri.conf.json` tanpa meng-upgrade dependency
-( build app langsung gagal: `unknown field pacman, expected appimage, deb, rpm`). CLI yang di-install
+(build app langsung gagal: `unknown field pacman, expected appimage, deb, rpm`). CLI yang di-install
 CI (`cargo install tauri-cli --version "^2" --locked`, saat ini 2.13.0) sudah membawa
 `tauri-bundler 2.11.0` yang mendukung `--bundles pacman`, jadi target cukup diaktifkan lewat CI.
 Smoke test 30 Nov 2026 dengan `cargo tauri build --ci --bundles pacman` sukses menghasilkan
@@ -351,6 +351,14 @@ tidak perlu khawatir soal license. Yang **masih** perlu di-edit manual untuk AUR
 masih mengacu ke arsip lokal (bukan URL release), `url` kosong, dan `pkgname` turunan default
 `audio-flow-bin`. Semua itu bisa diisi rapi kalau `tauri`/`tauri-build` di-upgrade ke versi dengan
 `tauri-utils >= 2.11` lalu field `bundle.linux.pacman` ditambahkan ke `tauri.conf.json`.
+
+Draft release `v0.1.0-linux` dibuat 30 Nov 2026 dari commit `68fbeb0` tanpa menyentuh release
+published `v0.1.0` (7 asset lama). Isinya 9 asset: `.deb`, `.rpm`, `.AppImage`, `.tar.gz`,
+`PKGBUILD`, `SRCINFO`, plus DMG/MSI/NSIS. Jebakan GitHub: asset yang namanya diawali titik
+ditulis ulang jadi `default.SRCINFO`, jadi `.SRCINFO` di-release sebagai `SRCINFO` (tanpa titik).
+AUR tidak benar-benar butuh file itu karena `makepkg --printsrcinfo` bisa bikin ulang dari
+`PKGBUILD`. `gh release view v0.1.0-linux --json ...` memakai URL `untagged-...` sampai draft
+diterbitkan.
 
 `gh` login: `yokitea`. Remote `origin` sekarang HTTPS (`https://github.com/yokitea/AudioFlow.git`),
 `gh auth setup-git` sudah dipasang, dan `D:/AudioFlow` terdaftar di `safe.directory` global, jadi

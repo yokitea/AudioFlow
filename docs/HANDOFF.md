@@ -3,7 +3,7 @@
 Catatan serah-terima buat siapa pun (termasuk aku sendiri enam bulan lagi) yang mau lanjut nambah
 fitur. Isinya: di mana kodenya, aturan yang jangan dilanggar, cara verifikasi di deck beneran, dan
 jebakan yang sudah makan waktu. Ditulis 29 Nov 2026, diperbarui 30 Nov 2026 di checkout Windows
-`D:\AudioFlow` (rilis `v0.1.0`; perubahan terakhir: perbaikan F64 + catatan build Windows).
+`D:\AudioFlow` (rilis `v0.1.0`; perubahan terakhir: perbaikan F64, build Windows, dan catatan Linux).
 
 > **Update audit 29 Nov 2026:** seek tidak lagi membuang frame lama secara realtime. Feeder naikkan
 > `flush_seq`, callback membuang seluruh isi ring dalam satu callback lalu meng-ack lewat
@@ -143,6 +143,14 @@ Catatan lingkungan:
   `/Volumes/*`. `rustc` di PATH bisa jadi punya Homebrew (`/usr/local/bin/rustc`), yang **tidak**
   kenal `rustup target add`; untuk cross-build ke `aarch64-apple-darwin` pakai
   `PATH="$HOME/.cargo/bin:$PATH"`.
+- **Linux / WSL (belum dijalankan, 30 Nov 2026):** WSL default di mesin ini Ubuntu 26.04 x86_64,
+  repo kelihatan di `/mnt/d/AudioFlow`, tapi `cargo`/`rustc` belum ada dan `sudo` butuh password.
+  Jalur ringan tanpa root: install rustup di `$HOME`, lalu
+  `cargo test -p audioflow-engine --no-default-features --lib` (cpal/ALSA tidak ikut ter-build).
+  Untuk `cargo build -p audioflow-app` atau bundel `.deb`/`.rpm`/`.AppImage` butuh paket apt dari
+  `.github/workflows/ci.yml` (`libasound2-dev`, GTK3, webkit2gtk-4.1, libsoup-3.0,
+  `libjavascriptcoregtk-4.1-dev`, `cmake`, `nasm`, ...). WSL tidak punya DAC, jadi playback beneran
+  tetap butuh mesin Linux fisik — jangan klaim Linux OK hanya dari test di WSL.
 
 ## Verifikasi di deck beneran
 
@@ -231,6 +239,9 @@ screencapture -x -R0,25,1180,820 /tmp/shot.png
   job macOS dengan `rustup target add` untuk keduanya.
 - **Installer Windows belum di-sign** (`.msi`/NSIS dari CI), jadi SmartScreen tetap muncul sampai
   ada code-signing certificate. Ini terpisah dari bug F64 yang sudah diperbaiki di atas.
+- **Verifikasi Linux belum dilakukan.** Yang terbukti bunyi baru build Windows lokal. Langkah
+  berikutnya: test engine di WSL (tanpa ALSA) dulu, lalu build/run di mesin Linux beneran sebelum
+  mengklaim dukungan Linux.
 - **Peringatan library**: `The Art of Tea.cue` menunjuk `01 Nightmoves.wav` yang tidak ada; parser
   memperingatkan dan jatuh ke file yang ada.
 - **Codec yang belum ada**: WavPack (`.wv`), Monkey's Audio (`.ape`), Opus (`.opus`), CAF (`.caf`),
@@ -275,8 +286,13 @@ gh release upload v0.1.0 <kedua dmg> --clobber            # DMG macOS dari lokal
 gh release edit v0.1.0 --notes-file notes.md --draft=false --latest
 ```
 
-Installer Windows (`.msi`/NSIS `.exe`) dihasilkan CI dari tag `v*`; dari mesin ini build lokalnya
-dengan `cargo tauri build --ci --bundles msi,nsis` (lihat bagian Build).
+Installer Windows juga bisa dibangun lokal dengan `cargo tauri build --ci --bundles msi,nsis`
+(tauri-bundler otomatis mengunduh WiX 3.14 + NSIS 3.13 ke cache, tidak perlu admin). Hasil lokal
+30 Nov 2026: `target\release\bundle\msi\AudioFlow_0.1.0_x64_en-US.msi` dan
+`target\release\bundle\nsis\AudioFlow_0.1.0_x64-setup.exe` — ini yang dipakai kalau copy release
+GitHub mau di-update dari build lokal, bukan artifact CI.
 
-`gh` login: `yokitea`, remote `git@github.com:yokitea/AudioFlow.git`. Catatan rilis ditulis dalam
-bahasa Indonesia, jujur soal penyebab dan batasannya.
+`gh` login: `yokitea`. Remote `origin` sekarang HTTPS (`https://github.com/yokitea/AudioFlow.git`),
+`gh auth setup-git` sudah dipasang, dan `D:/AudioFlow` terdaftar di `safe.directory` global, jadi
+`git push origin main` jalan biasa. Catatan rilis ditulis dalam bahasa Indonesia, jujur soal
+penyebab dan batasannya.

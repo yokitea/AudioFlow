@@ -23,6 +23,16 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026, diperbarui 30 Nov 2026 di c
 > format yang tidak bisa di-arm dan `player.rs` meng-arm F64 (plus I64) lewat konversi dari f32;
 > f32→f64 itu eksak, jadi lampu BIT PERFECT tetap jujur. Dijaga test
 > `f64_is_a_real_endpoint_but_loses_to_f32` dan `f64_endpoint_keeps_the_bit_perfect_reading`.
+>
+> **Update 30 Nov 2026 (verifikasi Linux):** build dan playback sudah dibuktikan di Ubuntu 26.04
+> native (bukan WSL). Engine: 26 test tanpa output + 34 unit & seluruh integration test release hijau;
+> `cargo fmt` dan `cargo clippy -D warnings` hijau. App debug **dan** release build sukses, jendela
+> 1180×820 ke-render (deck, VU, transport), dan `play` example jalan 8 detik lewat endpoint default
+> `PipeWire Media Server` dengan `UNDERRUN_FRAMES=0`. Device ALSA hardware sibuk dipegang PipeWire,
+> jadi verifikasi lewat endpoint virtual itu — bukan lewat `hw:0,0`. Repo ada di exFAT, jadi
+> `CARGO_TARGET_DIR` wajib di ext4 (`$HOME/.cache/audioflow-target`); tidak ada sudo, jadi paket
+> `-dev` GTK/WebKit di-download dan diekstrak ke sysroot lokal `/tmp/opencode/sysroot` dengan
+> `PKG_CONFIG_PATH` di-set ke sana. Installer `.deb`/`.rpm`/`.AppImage` belum dibangun di mesin ini.
 
 ## Status
 
@@ -121,6 +131,19 @@ di-ignore kalau tidak ada `AUDIOFLOW_TEST_DIR` (folder FLAC asli). Cek endpoint/
 dilaporkan Windows dengan `cargo run -p audioflow-engine --example devices` — di situ kelihatan
 kalau DAC/virtual device mengiklan `F64`.
 
+Di mesin Linux native (Ubuntu 26.04, tanpa sudo, repo di exFAT) — pakai sysroot lokal dari atas:
+
+```bash
+export CARGO_TARGET_DIR="$HOME/.cache/audioflow-target"          # WAJIB, jangan di exFAT
+export PKG_CONFIG_PATH=/tmp/opencode/sysroot/usr/lib/x86_64-linux-gnu/pkgconfig:\
+/tmp/opencode/sysroot/usr/share/pkgconfig:/usr/share/pkgconfig
+cargo test -p audioflow-engine --no-default-features --lib
+cargo test -p audioflow-engine --release
+cargo fmt --all -- --check && cargo clippy -p audioflow-engine --all-targets -- -D warnings
+cargo build -p audioflow-app && cargo build --release -p audioflow-app
+cargo run -p audioflow-engine --release --example play -- <file.wav> 8   # smoke test suara
+```
+
 Script bash masih ada dan tetap dipakai di macOS/Linux:
 
 ```bash
@@ -143,14 +166,24 @@ Catatan lingkungan:
   `/Volumes/*`. `rustc` di PATH bisa jadi punya Homebrew (`/usr/local/bin/rustc`), yang **tidak**
   kenal `rustup target add`; untuk cross-build ke `aarch64-apple-darwin` pakai
   `PATH="$HOME/.cargo/bin:$PATH"`.
-- **Linux / WSL (belum dijalankan, 30 Nov 2026):** WSL default di mesin ini Ubuntu 26.04 x86_64,
-  repo kelihatan di `/mnt/d/AudioFlow`, tapi `cargo`/`rustc` belum ada dan `sudo` butuh password.
-  Jalur ringan tanpa root: install rustup di `$HOME`, lalu
-  `cargo test -p audioflow-engine --no-default-features --lib` (cpal/ALSA tidak ikut ter-build).
-  Untuk `cargo build -p audioflow-app` atau bundel `.deb`/`.rpm`/`.AppImage` butuh paket apt dari
-  `.github/workflows/ci.yml` (`libasound2-dev`, GTK3, webkit2gtk-4.1, libsoup-3.0,
-  `libjavascriptcoregtk-4.1-dev`, `cmake`, `nasm`, ...). WSL tidak punya DAC, jadi playback beneran
-  tetap butuh mesin Linux fisik — jangan klaim Linux OK hanya dari test di WSL.
+- **Linux native (terverifikasi 30 Nov 2026):** Ubuntu 26.04 x86_64, `cargo`/`rustc` 1.99.1 sudah
+  ada, user masuk grup `audio`, dan Ada monitor X11 + kartu HDA Intel. Dua jebakan lingkungan:
+  (1) repo di exFAT (`/run/media/scanflow/krupuk`), jadi build script gagal dengan `Text file busy`
+  kalau `target` ikut ke sana — pakai `CARGO_TARGET_DIR=$HOME/.cache/audioflow-target` (ext4);
+  (2) `sudo` butuh password, jadi paket `-dev` GTK3/WebKit2GTK/libsoup/JSCore **tidak** bisa
+  di-apt-install. Download `.deb`-nya tanpa root (`apt-get download`), `dpkg -x` ke
+  `/tmp/opencode/sysroot`, patch baris `prefix=` di semua `.pc` ke prefix itu, lalu set
+  `PKG_CONFIG_PATH` ke `<sysroot>/usr/lib/x86_64-linux-gnu/pkgconfig:<sysroot>/usr/share/pkgconfig`.
+  Runtime lib-nya sudah terpasang, jadi symlink `.so` di sysroot tinggal di-bridge ke
+  `/usr/lib/x86_64-linux-gnu`. Paket yang dipakai: CI list plus turunannya (atk, cairo, pango,
+  gdk-pixbuf, gstreamer, fontconfig, freetype, xcb-*, glycin, datrie, atspi, dll). `rustfmt` dan
+  `clippy` juga di-install ke `$HOME` lewat `rustup component add`. Endpoint ALSA hardware sibuk
+  dipegang PipeWire; endpoint default `PipeWire Media Server` yang dipakai engine dan terbukti
+  menghasilkan suara (posisi maju, VU naik, underrun 0).
+- **WSL (masih belum diverifikasi):** WSL di mesin ini Ubuntu 26.04 tapi `cargo`/`rustc` belum ada
+  dan `sudo` butuh password. Jalur ringan tanpa root: rustup di `$HOME`, lalu
+  `cargo test -p audioflow-engine --no-default-features --lib`. WSL tidak punya DAC, jadi jangan
+  klaim playback OK dari WSL — bukti Linux di atas berasal dari mesin native, bukan WSL.
 
 ## Verifikasi di deck beneran
 
@@ -163,6 +196,14 @@ untuk melihat apakah feeder macet).
 
 **Terverifikasi 30 Nov 2026:** build debug Windows lokal dijalankan, album dimuat, dan playback
 terdengar — jadi jalur F64 sudah terbukti di deck beneran, bukan cuma di test.
+
+Di Linux native: jalankan release binary dengan `RUST_LOG=info` (set `CARGO_TARGET_DIR` seperti di
+atas). Tanpa `xdotool`, pakai `xwininfo -root -tree` untuk memastikan jendela `AudioFlow` 1180×820
+muncul, dan `xwd`/`xwdtopnm`/`pnmtopng` untuk screenshot. Untuk suara tanpa klik UI, pakai
+`cargo run -p audioflow-engine --release --example play -- <file> 8`: itu membuka file, meng-arm
+endpoint default, dan melaporkan `UNDERRUN_FRAMES`. Di mesin ini hardware ALSA sibuk dipegang
+PipeWire, jadi yang dipakai endpoint `PipeWire Media Server`; `ALSA lib pcm_dmix... unable to open
+slave` di log adalah suara dari percobaan endpoint hardware yang ditolak, bukan kegagalan playback.
 
 Di macOS:
 
@@ -239,9 +280,11 @@ screencapture -x -R0,25,1180,820 /tmp/shot.png
   job macOS dengan `rustup target add` untuk keduanya.
 - **Installer Windows belum di-sign** (`.msi`/NSIS dari CI), jadi SmartScreen tetap muncul sampai
   ada code-signing certificate. Ini terpisah dari bug F64 yang sudah diperbaiki di atas.
-- **Verifikasi Linux belum dilakukan.** Yang terbukti bunyi baru build Windows lokal. Langkah
-  berikutnya: test engine di WSL (tanpa ALSA) dulu, lalu build/run di mesin Linux beneran sebelum
-  mengklaim dukungan Linux.
+- ~~**Verifikasi Linux belum dilakukan.**~~ **Fixed (native Ubuntu 26.04).** Engine & gate CI hijau,
+  app debug/release jalan, jendela ke-render, playback 8 detik lewat endpoint PipeWire dengan
+  underrun 0. Yang **belum**: bundel `.deb`/`.rpm`/`.AppImage` tidak dibangun di mesin ini (butuh
+  tauri-cli + paket sistem yang tidak bisa di-install tanpa sudo), dan belum ada folder FLAC asli
+  untuk menjalankan 3 test `flac_library` yang di-ignore. WSL masih belum diverifikasi.
 - **Peringatan library**: `The Art of Tea.cue` menunjuk `01 Nightmoves.wav` yang tidak ada; parser
   memperingatkan dan jatuh ke file yang ada.
 - **Codec yang belum ada**: WavPack (`.wv`), Monkey's Audio (`.ape`), Opus (`.opus`), CAF (`.caf`),
@@ -291,6 +334,23 @@ Installer Windows juga bisa dibangun lokal dengan `cargo tauri build --ci --bund
 30 Nov 2026: `target\release\bundle\msi\AudioFlow_0.1.0_x64_en-US.msi` dan
 `target\release\bundle\nsis\AudioFlow_0.1.0_x64-setup.exe` — ini yang dipakai kalau copy release
 GitHub mau di-update dari build lokal, bukan artifact CI.
+
+**Pacman / AUR (30 Nov 2026):** matrix `bundle` CI sekarang minta `deb,rpm,appimage,pacman`.
+Hasil bundle pacman **bukan** `.pkg.tar.zst`, melainkan `AudioFlow_0.1.0_x86_64.tar.gz` +
+`PKGBUILD` + `.SRCINFO` di `bundle/pacman/` — `makepkg` di Arch yang bikin paket finalnya. Upload
+artifact butuh `include-hidden-files: true` kalau tidak `.SRCINFO` hilang. Dua jebakan versi:
+`tauri-build` yang ter-pin (2.7.6) memakai `tauri-utils ~2.10.4`, yang belum punya field
+`bundle.linux.pacman`; jangan tambahkan field itu ke `tauri.conf.json` tanpa meng-upgrade dependency
+( build app langsung gagal: `unknown field pacman, expected appimage, deb, rpm`). CLI yang di-install
+CI (`cargo install tauri-cli --version "^2" --locked`, saat ini 2.13.0) sudah membawa
+`tauri-bundler 2.11.0` yang mendukung `--bundles pacman`, jadi target cukup diaktifkan lewat CI.
+Smoke test 30 Nov 2026 dengan `cargo tauri build --ci --bundles pacman` sukses menghasilkan
+`AudioFlow_0.1.0_x86_64.tar.gz` (4,78 MiB), `PKGBUILD`, dan `.SRCINFO`. PKGBUILD-nya otomatis
+memakai `license=('MIT')` (diambil dari Cargo.toml) dan `depends=('webkit2gtk-4.1' 'gtk3')`, jadi
+tidak perlu khawatir soal license. Yang **masih** perlu di-edit manual untuk AUR: `source_x86_64`
+masih mengacu ke arsip lokal (bukan URL release), `url` kosong, dan `pkgname` turunan default
+`audio-flow-bin`. Semua itu bisa diisi rapi kalau `tauri`/`tauri-build` di-upgrade ke versi dengan
+`tauri-utils >= 2.11` lalu field `bundle.linux.pacman` ditambahkan ke `tauri.conf.json`.
 
 `gh` login: `yokitea`. Remote `origin` sekarang HTTPS (`https://github.com/yokitea/AudioFlow.git`),
 `gh auth setup-git` sudah dipasang, dan `D:/AudioFlow` terdaftar di `safe.directory` global, jadi

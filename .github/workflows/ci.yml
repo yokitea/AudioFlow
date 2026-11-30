@@ -99,7 +99,9 @@ jobs:
           if-no-files-found: warn
 
   # Installers are per-OS: there is no cross-compiling, so each format is built on the runner
-  # that can produce it — .dmg on macOS, .msi/.exe on Windows, .deb/.rpm/.AppImage on Linux.
+  # that can produce it — .dmg on macOS, .msi/.exe on Windows, .deb/.rpm/.AppImage/PKGBUILD on Linux.
+  # The pacman bundle is an AUR source package (PKGBUILD + .SRCINFO + .tar.gz), not a ready
+  # .pkg.tar.zst: makepkg still has to run it on Arch. No extra tool is needed to produce it.
   # A tag builds them and attaches them to a draft release; a manual dispatch just leaves the
   # installers on the run, for a check before tagging.
   bundle:
@@ -117,11 +119,14 @@ jobs:
             files: |
               /tmp/af-target/release/bundle/dmg/*.dmg
           - os: ubuntu-22.04
-            bundles: deb,rpm,appimage
+            bundles: deb,rpm,appimage,pacman
             files: |
               /tmp/af-target/release/bundle/deb/*.deb
               /tmp/af-target/release/bundle/rpm/*.rpm
               /tmp/af-target/release/bundle/appimage/*.AppImage
+              /tmp/af-target/release/bundle/pacman/*.tar.gz
+              /tmp/af-target/release/bundle/pacman/PKGBUILD
+              /tmp/af-target/release/bundle/pacman/.SRCINFO
           - os: windows-latest
             bundles: msi,nsis
             files: |
@@ -156,6 +161,8 @@ jobs:
         with:
           name: audioflow-${{ matrix.os }}-installers
           path: ${{ matrix.files }}
+          # AUR needs the generated .SRCINFO, and upload-artifact drops dotfiles by default.
+          include-hidden-files: true
           if-no-files-found: error
 
   # One release, assembled from the three runners, so the draft has every platform in one place.
@@ -178,4 +185,8 @@ jobs:
           draft: true
           generate_release_notes: true
           name: AudioFlow ${{ github.ref_name }}
-          files: dist/**
+          # dist/** is enough for everything except the dotfile the AUR needs.
+          # fail_on_unmatched_files stays at its default (false) so other runners are unaffected.
+          files: |
+            dist/**
+            dist/**/.SRCINFO

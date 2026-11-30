@@ -64,7 +64,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest, macos-latest]
+        # macOS is built on the maintainer's Intel Hackintosh and uploaded by hand: the hosted
+        # macos runners queue for a long time (or get cancelled), which used to skip bundle/release.
+        os: [ubuntu-22.04, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -99,7 +101,9 @@ jobs:
           if-no-files-found: warn
 
   # Installers are per-OS: there is no cross-compiling, so each format is built on the runner
-  # that can produce it — .dmg on macOS, .msi/.exe on Windows, .deb/.rpm/.AppImage/PKGBUILD on Linux.
+  # that can produce it — .msi/.exe on Windows, .deb/.rpm/.AppImage/PKGBUILD on Linux. Both DMGs
+  # are built locally on the Intel Hackintosh and uploaded to the release by hand; hosted macos
+  # runners queue too long and a cancelled macOS job used to skip bundle/release entirely.
   # The pacman bundle is an AUR source package (PKGBUILD + .SRCINFO + .tar.gz), not a ready
   # .pkg.tar.zst: makepkg still has to run it on Arch. No extra tool is needed to produce it.
   # A tag builds them and attaches them to a draft release; a manual dispatch just leaves the
@@ -114,10 +118,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
-            bundles: app,dmg
-            files: |
-              /tmp/af-target/release/bundle/dmg/*.dmg
           - os: ubuntu-22.04
             bundles: deb,rpm,appimage,pacman
             files: |
@@ -165,7 +165,8 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
-  # One release, assembled from the three runners, so the draft has every platform in one place.
+  # One release, assembled from the Windows/Linux runners; the two DMGs are uploaded from the
+  # Hackintosh build afterwards so the draft has every platform in one place.
   release:
     name: draft release
     runs-on: ubuntu-22.04

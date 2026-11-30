@@ -107,6 +107,10 @@ pub enum Cmd {
         track: usize,
         frame: u64,
     },
+    /// Re-decode the buffered audio at the current gain without moving the transport. A plain
+    /// config update only affects blocks decoded from then on, so a knob change stays inaudible
+    /// for the whole 12 s read-ahead. The target is where the listener is right now.
+    Relevel,
     Config(EngineConfig),
 }
 
@@ -366,6 +370,27 @@ pub fn run(mut f: Feeder) {
                     }
                     refresh_facts(&status, &f.config, resampler.is_some(), &limiter);
                 }
+                Cmd::Relevel => {
+                    // Hand the control loop a normal seek to the frame the listener hears now.
+                    // The config was applied by the preceding Cmd::Config, so the re-decoded
+                    // blocks carry the new gain; the shared seek path also flushes the ring and
+                    // resets the guard, which is exactly what a level change needs.
+                    let pos = status.pos.load(Ordering::Relaxed);
+                    let starts = status.starts.lock().clone();
+                    let mut track = 0usize;
+                    for (i, &s) in starts.iter().enumerate() {
+                        if pos >= s {
+                            track = i;
+                        }
+                    }
+                    let base = starts.get(track).copied().unwrap_or(0);
+                    let src = current
+                        .as_ref()
+                        .map(|s| s.sample_rate())
+                        .unwrap_or(cur_rate);
+                    let frame = frames_at(pos.saturating_sub(base), f.device_rate, src);
+                    deferred = Some(Cmd::Seek { track, frame });
+                }
                 Cmd::Seek { track, frame } => {
                     let track = track.min(f.reel.len().saturating_sub(1));
                     let Some(ti) = f.reel.get(track).cloned() else {
@@ -620,7 +645,7 @@ pub fn run(mut f: Feeder) {
                             // Handing the command back to the top of the loop is the only way
                             // to honour it: consuming it here and breaking would swallow the
                             // seek and leave the deck at EOF instead.
-                            Cmd::Seek { .. } | Cmd::Config(_) => {
+                            Cmd::Seek { .. } | Cmd::Relevel | Cmd::Config(_) => {
                                 deferred = Some(cmd);
                                 break;
                             }

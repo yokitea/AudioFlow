@@ -446,6 +446,12 @@ impl Player {
         }
         self.config.volume_db = db;
         self.send(Cmd::Config(self.config)).ok();
+        // A config update alone only reaches blocks decoded from now on; the 12 s read-ahead
+        // would keep playing at the old level. Rewind the feeder to the audible frame so the
+        // knob is heard immediately, without touching the transport.
+        if self.status.is_some() {
+            self.send(Cmd::Relevel).ok();
+        }
         Ok(())
     }
 

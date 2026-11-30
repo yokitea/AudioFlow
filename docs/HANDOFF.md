@@ -238,6 +238,15 @@ Terverifikasi dengan tiga tone buatan (ffmpeg, 44,1/48/96 k): `device == source`
 di-refresh dari commit `17d4152` (`.deb`, `.rpm`, `.AppImage`, `.tar.gz`, `PKGBUILD`, `SRCINFO`),
 jadi tidak ada lagi binary lama di sana.
 
+**Knob volume terasa 12 detik kemudian (30 Nov 2026):** `Player::set_volume()` cuma mengirim
+`Cmd::Config`, dan gain diterapkan di feeder saat mendekode. Audio yang sudah menunggu di read-ahead
+`AHEAD_MS` (12 detik) masih memakai gain lama, jadi meter dan suara baru berubah setelah buffer itu
+habis — terlihat seperti knob mati. Sekarang `set_volume` mengirim `Cmd::Relevel` setelah `Config`;
+feeder menerjemahkannya jadi seek ke frame yang sedang didengar (`status.pos` → track dari `starts`
+→ `frames_at`), memakai jalur seek yang sudah ada (flush ring + reset guard + dekode ulang). Tidak
+menyentuh transport, jadi knob saat pause tidak memulai playback. Terukur: VU −24,1 dBFS → −76,4
+dalam 0,6 detik dan −84 dBFS setelah 2,1 detik ( −60 dB dari sumber ), transport tetap `Playing`.
+
 Jebakan build AppImage lokal tanpa sudo: `linuxdeploy` plugin GTK membaca path dari `.pc`; kalau
 prefix-nya masih di sysroot `/tmp/opencode/sysroot/usr`, plugin menghitung path relatif dari
 `crates/app` dan gagal (`failed to run linuxdeploy`, `cp: cannot stat ...gtk-3.0`). Sebelum bundling,

@@ -526,11 +526,13 @@ Perubahan Android ini **tidak** masuk `v0.1.0-final` yang sudah published; itu r
 
 ## Rilis
 
-**0.1.0 Final = tag `v0.1.0-final`**, di-publish 1 Des 2026 dari commit `5105ef3` setelah CI hijau
-tanpa job macOS. Isinya 8 asset: `.deb`, `.rpm`, `.AppImage`, `.tar.gz`, `PKGBUILD`, `SRCINFO`,
-`.msi`, `.exe`. Dua DMG masih menyusul dari Hackintosh dan tinggal di-upload ke release yang sudah
-published. Tag `v0.1.0` (lama, published 29 Nov) dan `v0.1.0-linux` (30 Nov) sengaja dibiarkan
-sebagai arsip — bukan rilis final.
+**0.1.0 Final = satu-satunya tag & release: `v0.1.0-final`**, di-publish 1 Des 2026 dari commit
+`5105ef3` setelah CI hijau tanpa job macOS. Isinya 10 asset yang di-upload manual — `.deb`, `.rpm`,
+`.AppImage`, `.tar.gz`, `PKGBUILD`, `SRCINFO`, `.msi`, `.exe`, dan dua DMG dari Hackintosh — plus
+dua `Source code` yang ditambahkan GitHub otomatis (total 12 di halaman release).
+Release/tag lama `v0.1.0` (29 Nov) dan `v0.1.0-linux` (30 Nov) **sudah dihapus 1 Des 2026**
+(`gh release delete --yes --cleanup-tag`) supaya nggak ada dua rilis yang bingung. Jangan buat
+lagi tag `v0.1.0` — pakai `v0.1.0-final` untuk rilis, dan tag baru untuk rilis berikutnya.
 
 ```bash
 git tag -f v0.1.0 HEAD && git push -f origin v0.1.0      # CI: test 3 OS → installer → draft release
@@ -561,13 +563,14 @@ masih mengacu ke arsip lokal (bukan URL release), `url` kosong, dan `pkgname` tu
 `audio-flow-bin`. Semua itu bisa diisi rapi kalau `tauri`/`tauri-build` di-upgrade ke versi dengan
 `tauri-utils >= 2.11` lalu field `bundle.linux.pacman` ditambahkan ke `tauri.conf.json`.
 
-Draft release `v0.1.0-linux` dibuat 30 Nov 2026 dari commit `68fbeb0` tanpa menyentuh release
-published `v0.1.0` (7 asset lama). Isinya 9 asset: `.deb`, `.rpm`, `.AppImage`, `.tar.gz`,
-`PKGBUILD`, `SRCINFO`, plus DMG/MSI/NSIS. Jebakan GitHub: asset yang namanya diawali titik
-ditulis ulang jadi `default.SRCINFO`, jadi `.SRCINFO` di-release sebagai `SRCINFO` (tanpa titik).
-AUR tidak benar-benar butuh file itu karena `makepkg --printsrcinfo` bisa bikin ulang dari
-`PKGBUILD`. `gh release view v0.1.0-linux --json ...` memakai URL `untagged-...` sampai draft
-diterbitkan.
+Catatan historis (release & tag-nya sudah dihapus 1 Des 2026): draft `v0.1.0-linux` dibuat 30 Nov
+2026 dari commit `68fbeb0` tanpa menyentuh release published `v0.1.0` (7 asset lama). Isinya 9
+asset: `.deb`, `.rpm`, `.AppImage`, `.tar.gz`, `PKGBUILD`, `SRCINFO`, plus DMG/MSI/NSIS. Jebakan
+GitHub: asset yang namanya diawali titik ditulis ulang jadi `default.SRCINFO`, jadi `.SRCINFO`
+di-release sebagai `SRCINFO` (tanpa titik). AUR tidak benar-benar butuh file itu karena
+`makepkg --printsrcinfo` bisa bikin ulang dari `PKGBUILD`. `gh release view v0.1.0-linux --json
+...` memakai URL `untagged-...` sampai draft diterbitkan. Semua detail ini cuma buar catatan,
+bukan rilis yang masih ada.
 
 `gh` login: `yokitea`. Remote `origin` sekarang HTTPS (`https://github.com/yokitea/AudioFlow.git`),
 `gh auth setup-git` sudah dipasang, dan `D:/AudioFlow` terdaftar di `safe.directory` global, jadi

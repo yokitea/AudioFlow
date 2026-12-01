@@ -188,6 +188,25 @@ gh release upload v0.1.0-final \
   --clobber
 ```
 
+**Jebakan build DMG 1 Des 2026 (sudah dijalankan, dua DMG ter-upload):**
+- Bundle lama di `~/.cache/audioflow-target/release/bundle/macos/AudioFlow.app` bisa ber-owner
+  `root:wheel` (dari artifact/Installer sebelumnya), jadi bundler gagal
+  `failed to remove old app bundle ... Permission denied` dan `chmod` biasa nggak menolong.
+  Pakai `CARGO_TARGET_DIR` **baru** (mis. `~/.cache/audioflow-dmg-target`), jangan pakai sudo.
+- `cargo tauri build --ci --bundles dmg` sukses meng-compile & meng-arm app, tapi **`bundle_dmg.sh`
+  gagal** di mesin ini (x64 maupun arm64). Solusinya jalankan script itu manual dari direktori
+  `bundle/dmg` dengan argumen `--volname AudioFlow --volicon icon.icns --format UDZO --filesystem
+  HFS+ --skip-jenkins --app-drop-link 170 190 <output.dmg> <dir-yang-berisi-AudioFlow.app>`.
+  `--skip-jenkins` penting: jalur AppleScript Finder butuh GUI session aktif.
+- Sebelum menjalankan script, **hapus DMG output lama dan `rw.*.dmg`** — kalau tidak, langkah
+  `hdiutil convert` berhenti dengan `File exists`.
+- App di dalam staging di-tanda-tangani ad-hoc (`codesign --force --deep --sign - --timestamp=none`),
+  DMG-nya juga di-ad-hoc-sign. Tetap **bukan notarized**.
+- Hasil 1 Des 2026 dari tag `v0.1.0-final` (`5105ef3`): `AudioFlow_0.1.0_x64.dmg` (7,4 MB) dan
+  `AudioFlow_0.1.0_aarch64.dmg` (7,1 MB), keduanya `hdiutil verify` VALID, di-upload dengan
+  `--clobber`. Release `v0.1.0-final` sekarang 10 asset. DMG x64 di-mount dan dijalankan: jendela
+  muncul, menu bar cuma `Apple, AudioFlow`, quit bersih. DMG arm64 **tidak** bisa diuji di Intel.
+
 **Bisa kah arm64 dari Intel Hackintosh?** Bisa, tapi dengan batasan: Rust `rustup target add
 aarch64-apple-darwin` + SDK macOS dari Xcode 12 ke atas cukup untuk meng-compile dan membundel;
 tauri-bundler jalan di host x86_64 dan hanya menyalin binary arm64 ke `.app`/DMG. Yang **tidak** bisa:

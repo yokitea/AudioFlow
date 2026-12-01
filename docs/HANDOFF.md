@@ -478,6 +478,33 @@ Yang harus diselesaikan, bukan bug kecil:
 Urutan kerja: scaffold Android → check compile engine → playback satu file dari SAF → foreground
 service → UI mobile → metering jujur → tuning latency. Masuk **0.2.0**, jangan hotfix.
 
+**Scaffold selesai 1 Des 2026:** `cargo tauri android init --ci --skip-targets-install` membuat
+`crates/app/gen/android/`. Kode shell dipindah ke `crates/app/src/lib.rs` sebagai `pub fn run()`
+dengan `#[cfg_attr(mobile, tauri::mobile_entry_point)]`; `main.rs` cuma wrapper. `Cargo.toml`
+mendapat `[lib] crate-type = ["staticlib", "cdylib", "rlib"]` karena Tauri Android build dengan
+`--lib`. Menu native di-gate `#[cfg(desktop)]`; `pick_album_folders` memakai `pick_folders` di desktop
+dan `pick_files` + parent folder di mobile (SAF belum benar-benar teruji).
+
+Jebakan yang sudah teratasi saat build:
+
+- `bundle.android.minSdkVersion = 26` di `tauri.conf.json` **dan** `minSdk = 26` di
+  `gen/android/app/build.gradle.kts`. Default 24 bikin linker cari `libaaudio.so` yang baru ada
+  sejak API 26 (`ld.lld: unable to find library -laaudio`).
+- Cargo target harus di ext4 (`CARGO_TARGET_DIR=$HOME/.cache/audioflow-target`); kalau tidak,
+  build script mati `Text file busy` di repo exFAT.
+- Tauri/cargo-mobile men-symlink `.so` ke `jniLibs` — exFAT tidak bisa symlink. Pakai wrapper `ln`
+  lokal yang fallback ke `cp` (`/tmp/opencode/bin/ln`, PATH-nya didahulukan saat build).
+- Gradle butuh **JDK**, bukan JRE. Mesin ini cuma punya OpenJDK 25 JRE (tanpa `javac`); Temurin
+  JDK 21 di-install ke `~/.local/jdk/jdk-21.0.13.1+2` dan `JAVA_HOME`-nya ditulis ke
+  `~/.config/environment.d/50-android-ndk.conf`.
+
+Hasil: `cargo tauri android build --debug -t aarch64` sukses menghasilkan
+`gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` (195 MB) dan
+`app-universal-debug.aab` (53 MB). Ini build/debug dan belum dijalankan di device/emulator.
+Desktop tetap hijau: fmt, 69 test engine, test app, dan release build.
+
+Perubahan Android ini **tidak** masuk `v0.1.0-final` yang sudah published; itu rilis 0.1.0.
+
 ## Rilis
 
 **0.1.0 Final = tag `v0.1.0-final`**, di-publish 1 Des 2026 dari commit `5105ef3` setelah CI hijau

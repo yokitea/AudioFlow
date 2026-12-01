@@ -29,6 +29,9 @@
   },
   "bundle": {
     "active": true,
+    "android": {
+      "minSdkVersion": 26
+    },
     "targets": [
       "app",
       "dmg",

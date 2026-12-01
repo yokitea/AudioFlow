@@ -5,6 +5,12 @@ edition.workspace = true
 license.workspace = true
 description = "AudioFlow: retro tape deck with bit-transparent gapless playback and a true-peak safety guard"
 
+[lib]
+name = "audioflow_app"
+path = "src/lib.rs"
+# Tauri Android links a staticlib; cdylib/rlib keep regular Rust consumers happy.
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

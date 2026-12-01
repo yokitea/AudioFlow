@@ -439,7 +439,44 @@ Titik sentuh yang biasanya cukup satu-dua file:
 | **Verifikasi bit-perfect sekali klik** | pakai ulang logika test `flac_library` (MD5 vs STREAMINFO) | Unik buat deck audiophile; hasilnya ditampilkan, bukan cuma janji lampu. |
 | **Shuffle / repeat / queue manual** | `player.rs` + `deck.js` | **Paling hati-hati**: `starts[]` dan posisi dihitung dari urutan reel, queue harus kelihatan feeder. |
 
+### Android / 0.2.0 (dimulai setelah 0.1.0 Final publish, 1 Des 2026)
+
+Layak bro, tapi bukan sekadar build ulang. Yang sudah dicek:
+
+- `cpal 0.18.2` punya backend Android: `src/platform/mod.rs` memilih `AAudioHost` untuk
+  `target_os = "android"` (Cargo.toml memuat `ndk`, `ndk-context`, `jni`, `audio_thread_priority`).
+  Jadi jalur output engine bisa tetap native low-latency, bukan lewat mixer Java.
+- `symphonia`, `rubato`, `rtrb`, `lofty`, `parking_lot` adalah Rust murni → portabel.
+- Tauri 2.12.7 mendukung `cargo tauri android init|dev|build`; UI `ui/` plain JS jalan di WebView.
+- Mesin Linux ini **belum** siap: `ANDROID_HOME`/`ANDROID_SDK_ROOT` kosong, tidak ada NDK, dan
+  `rustup target list --installed` tidak punya `aarch64-linux-android`. Jadi verifikasi awal cuma
+  bisa sampai `cargo check --target aarch64-linux-android -p audioflow-engine --no-default-features`.
+
+Yang harus diselesaikan, bukan bug kecil:
+
+1. **Bit-perfect jujur.** AudioFlinger/AAudio umumnya meresample ke rate device (~48 kHz); tidak ada
+   jalur exclusive seperti WASAPI/CoreAudio. Jangan klaim bit-exact di Android — lampu harus tetap
+   dibaca dari `PipelineFacts`, dan kemungkinan besar mati. Ukur dulu sebelum berjanji.
+2. **Storage / SAF.** `pick_album_folders` + `library::scan` mengandalkan path filesystem; Android
+   pakai scoped storage + DocumentsProvider. Perlu capability/permission `tauri-plugin-dialog` dan
+   kemungkinan interface scanner alternatif yang menerima URI, bukan path.
+3. **Foreground service + audio focus + MediaSession.** Tanpa ini playback mati saat layar mati /
+   app background, dan tombol media headphone tidak jalan. Butuh kode Kotlin/plugin Tauri.
+4. **UI mobile.** Deck 1180×820 + drag knob perlu reflow; VU dan path strip bisa tetap, tapi
+   panel kanan harus collapsible.
+5. **Toolchain & signing.** Android Studio SDK+NDK, `rustup target add aarch64-linux-android`,
+   keystore untuk APK/AAB. Jangan campur dengan rilis 0.1.0.
+
+Urutan kerja: scaffold Android → check compile engine → playback satu file dari SAF → foreground
+service → UI mobile → metering jujur → tuning latency. Masuk **0.2.0**, jangan hotfix.
+
 ## Rilis
+
+**0.1.0 Final = tag `v0.1.0-final`**, di-publish 1 Des 2026 dari commit `5105ef3` setelah CI hijau
+tanpa job macOS. Isinya 8 asset: `.deb`, `.rpm`, `.AppImage`, `.tar.gz`, `PKGBUILD`, `SRCINFO`,
+`.msi`, `.exe`. Dua DMG masih menyusul dari Hackintosh dan tinggal di-upload ke release yang sudah
+published. Tag `v0.1.0` (lama, published 29 Nov) dan `v0.1.0-linux` (30 Nov) sengaja dibiarkan
+sebagai arsip — bukan rilis final.
 
 ```bash
 git tag -f v0.1.0 HEAD && git push -f origin v0.1.0      # CI: test 3 OS → installer → draft release

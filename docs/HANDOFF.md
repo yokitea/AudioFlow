@@ -448,9 +448,17 @@ Layak bro, tapi bukan sekadar build ulang. Yang sudah dicek:
   Jadi jalur output engine bisa tetap native low-latency, bukan lewat mixer Java.
 - `symphonia`, `rubato`, `rtrb`, `lofty`, `parking_lot` adalah Rust murni → portabel.
 - Tauri 2.12.7 mendukung `cargo tauri android init|dev|build`; UI `ui/` plain JS jalan di WebView.
-- Mesin Linux ini **belum** siap: `ANDROID_HOME`/`ANDROID_SDK_ROOT` kosong, tidak ada NDK, dan
-  `rustup target list --installed` tidak punya `aarch64-linux-android`. Jadi verifikasi awal cuma
-  bisa sampai `cargo check --target aarch64-linux-android -p audioflow-engine --no-default-features`.
+- **Toolchain terpasang 1 Des 2026** (tanpa sudo): NDK `r30-beta3` diekstrak ke
+  `$ANDROID_HOME/ndk/android-ndk-r30-beta3` (2,3 GB), Android command-line tools 23.0 di
+  `$ANDROID_HOME/cmdline-tools/latest`, SDK platform 35 + 36, build-tools 35.0.0 + 36.0.0,
+  platform-tools 37.0.3, dan target Rust `aarch64-linux-android` + `x86_64-linux-android`.
+  Env `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `ANDROID_NDK_HOME`, `NDK_HOME` ditulis ke
+  `~/.config/environment.d/50-android-ndk.conf` dan `~/.profile`.
+- Verifikasi awal **sudah hijau**: `cargo check -p audioflow-engine --no-default-features --target
+  aarch64-linux-android` ✅ dan `cargo check -p audioflow-engine --target aarch64-linux-android` ✅
+  (backend `ndk`/`jni`/AAudio ikut ter-compile). Ini baru check, belum build/run di emulator atau
+  device. Gradle/Tauri butuh SDK + keystore; belum dicoba. NDK-nya beta — kalau Gradle komplain,
+  ganti ke stable.
 
 Yang harus diselesaikan, bukan bug kecil:
 

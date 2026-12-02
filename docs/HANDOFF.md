@@ -68,6 +68,25 @@ Terjemahan ke kode:
 
 Kalau suatu hari ada yang minta "bikin playlist lagu", jawabannya: itu bukan AF. Itu player lain.
 
+### JukeFlow = project terpisah (2 Des 2026)
+
+Konsep jukebox untuk event (antrean, request, operator milih lagu, jalan berjam-jam) **bukan bagian
+dari AF dan bukan 0.3.0**. Itu project sendiri bernama **JukeFlow**, yang boleh memakai
+`audioflow-engine` sebagai pondasi bit-perfect yang sudah matang — tapi jangan pernah ditaruh di
+repo/shell AF. AF tetap satu disc, satu jalur linear, satu keputusan yang diambil sekali.
+
+Perubahan yang **boleh** masuk AF setelah ini cuma dua, dan keduanya nggak mengubah konsep:
+
+1. **Cover art** — kosmetik. Baca dari tag/folder, tampilkan di deck; nggak boleh nyentuh jalur
+   sampel atau `PipelineFacts`.
+2. **Exclusive audio device** (mode seperti Audirvana: WASAPI exclusive / CoreAudio hog mode) —
+   pilihan konektivitas ke DAC, bukan fitur player. Platform-specific (Linux umumnya nggak punya
+   padanan yang sama), dan tetap tunduk pada aturan: kalau mode itu mengubah sampel, `PipelineFacts`
+   harus bilang jujur.
+
+**Dilarang** di AF: playlist, queue manual, shuffle, repeat, resume, sleep timer, atau antrean
+multi-reel. Itu semua JukeFlow / 0.3.0, bukan AF.
+
 ## Status
 
 - Aplikasi jalan: decode → [resample] → [trim] → [volume] → true-peak guard → ring → DAC, bit

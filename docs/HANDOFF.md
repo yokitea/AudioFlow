@@ -34,6 +34,40 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026, diperbarui 30 Nov 2026 di c
 > `-dev` GTK/WebKit di-download dan diekstrak ke sysroot lokal `/tmp/opencode/sysroot` dengan
 > `PKG_CONFIG_PATH` di-set ke sana. Installer `.deb`/`.rpm`/`.AppImage` belum dibangun di mesin ini.
 
+## Konsep AF
+
+AudioFlow bukan jukebox, bukan playlist manager, dan bukan pengganti WinAmp/iTunes/Audirvana/Fidelia.
+Alasan dibuatnya: di player-player itu **waktu habisnya di nyusun playlist**, bukan di dengerin musik.
+Zaman digital bikin orang nyusun daftar per lagu; buat yang koleksinya kebanyakan **album** (plus
+beberapa kompilasi, *the best*, various artist), itu jadi clutter. Metadata yang beda dari nama file
+bikin makin capek memilih.
+
+Yang dicari adalah **disiplin CD lagi**:
+
+```
+satu disc masuk → denger dari track 1 sampai habis → ganti disc
+```
+
+Koleksi CD di rak, dan di mobil ada changer 10 keping — tapi **yang masuk player tetap satu disc**.
+Jadi prinsipnya:
+
+> **Lo punya 10 CD atau 10 LP, tapi yang masuk player mah 1 disk.**
+
+Terjemahan ke kode:
+
+- **Shelf = rak/CD changer**, bukan queue. "Add albums…" = masukin disc; tombol × = keluarkan disc.
+- **Satu reel, satu jalur linear.** Feeder jalan dari track 1 ke habis; `starts[]` dan posisi album
+  dihitung dari urutan reel, bukan dari daftar lagu pilihan.
+- **Gapless structur-al** — nggak berhenti antar track, persis kayak CD diputar terus.
+- **Urutan dari folder (disc order)**, bukan dari tag yang kebetulan beda dengan nama file.
+- **Nggak ada shuffle, repeat, queue manual, "play ini dulu karena mood aku"** — itu bukan fitur yang
+  tertunda, itu memang bukan AF. Lihat batas versi di bawah: itu 0.3.0 kalau pernah dibuat, dan
+  kalau dibuat pun bukan di sini.
+- **Lampu BIT PERFECT baca fakta, bukan janji** — sama kayak CD: yang keluar harus yang ada di
+  disc, dan kalau ada yang mengubah sampel, deck bilang jujur.
+
+Kalau suatu hari ada yang minta "bikin playlist lagu", jawabannya: itu bukan AF. Itu player lain.
+
 ## Status
 
 - Aplikasi jalan: decode → [resample] → [trim] → [volume] → true-peak guard → ring → DAC, bit

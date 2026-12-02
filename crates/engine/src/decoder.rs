@@ -7,7 +7,6 @@
 //! continuous album join track 6 into track 7 with no gap, no overlap and no crossfade.
 
 use std::collections::VecDeque;
-use std::fs::File;
 use std::path::Path;
 
 use symphonia::core::audio::sample::SampleFormat;
@@ -15,7 +14,7 @@ use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::units::{TimeBase, Timestamp};
 
@@ -95,6 +94,58 @@ fn bit_depth_from(fmt: Option<SampleFormat>, bits: Option<u32>) -> BitDepth {
     }
 }
 
+/// A platform reader dressed as a symphonia `MediaSource`.
+///
+/// The engine's opener returns `Read + Seek` (a file on desktop, a detached file descriptor on
+/// Android). Symphonia additionally wants to know whether the source is seekable and how long it
+/// is; both are answered once, at open time, so the probe and the WAV/AIFF readers can use the
+/// length instead of guessing from the first packet.
+struct OpenedSource {
+    inner: Box<dyn crate::source::ReadSeek>,
+    len: Option<u64>,
+}
+
+impl OpenedSource {
+    fn new(path: &str) -> Result<OpenedSource> {
+        use std::io::{Seek, SeekFrom};
+        let mut inner = crate::source::open(path)?;
+        let len = match inner.seek(SeekFrom::End(0)) {
+            Ok(n) => {
+                inner
+                    .seek(SeekFrom::Start(0))
+                    .map_err(|e| EngineError::Io(format!("{path}: {e}")))?;
+                Some(n)
+            }
+            // A provider that hands out a pipe is playable from the start but not seekable, and
+            // every part of this engine (rewind, CUE windows, track seek) assumes it can seek.
+            Err(_) => None,
+        };
+        Ok(OpenedSource { inner, len })
+    }
+}
+
+impl std::io::Read for OpenedSource {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.inner.read(buf)
+    }
+}
+
+impl std::io::Seek for OpenedSource {
+    fn seek(&mut self, pos: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(pos)
+    }
+}
+
+impl MediaSource for OpenedSource {
+    fn is_seekable(&self) -> bool {
+        self.len.is_some()
+    }
+
+    fn byte_len(&self) -> Option<u64> {
+        self.len
+    }
+}
+
 /// A live sequential source of interleaved `f32` frames for exactly one file.
 ///
 /// The type keeps a small carry queue so callers may request any frame count they like while the
@@ -157,8 +208,9 @@ impl FileStream {
     }
 
     fn open_parts(path: &Path) -> Result<FileStream> {
-        let file =
-            File::open(path).map_err(|e| EngineError::Io(format!("{}: {e}", path.display())))?;
+        // A path on desktop, a content:// URI on Android; either way the platform opener hands
+        // back something seekable, which is what symphonia and `rewind` both need.
+        let file = OpenedSource::new(&path.to_string_lossy())?;
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
 
         let mut hint = Hint::new();

@@ -14,7 +14,11 @@
 //! The desktop `main.rs` is a thin wrapper around `run()`; mobile builds link this crate as a
 //! library and call the same `run()` from `#[tauri::mobile_entry_point]`.
 
+#[cfg(target_os = "android")]
+mod album_folder;
 mod engine_thread;
+#[cfg(target_os = "android")]
+mod saf;
 
 use engine_thread::{EngineHandle, EngineProxy, Req, Resp};
 use serde::{Deserialize, Serialize};
@@ -130,7 +134,31 @@ async fn save_prefs(app: AppHandle, prefs: Prefs) -> Result<(), String> {
 async fn load_prefs(app: AppHandle) -> Option<Prefs> {
     let p = prefs_path(&app).ok()?;
     let body = std::fs::read_to_string(p).ok()?;
-    serde_json::from_str(&body).ok()
+    // Mutable only on Android, where the shelf is filtered against live SAF grants below.
+    #[allow(unused_mut)]
+    let mut prefs: Prefs = serde_json::from_str(&body).ok()?;
+    // Android grants are persistable, but a listener can revoke one from Settings, and a provider
+    // can disappear when its app is uninstalled. Ask the system which grants still exist and drop
+    // the rest: an album whose access is gone must not sit on the shelf looking playable. Entries
+    // written by older builds (file URIs from ACTION_GET_CONTENT) have no grant at all and are
+    // dropped by the same test.
+    #[cfg(target_os = "android")]
+    {
+        let handle = app
+            .state::<album_folder::AlbumFolder<tauri::Wry>>()
+            .0
+            .clone();
+        let shelf = std::mem::take(&mut prefs.shelf);
+        prefs.shelf = tauri::async_runtime::spawn_blocking(move || {
+            shelf
+                .into_iter()
+                .filter(|entry| album_folder::still_granted(&handle, entry))
+                .collect::<Vec<_>>()
+        })
+        .await
+        .unwrap_or_default();
+    }
+    Some(prefs)
 }
 
 /// The folder to read on launch, if the environment says so.
@@ -155,41 +183,46 @@ async fn default_library() -> Option<String> {
 /// instead of a bundle. A command cannot fail that quietly: the error reaches the deck's toast.
 #[tauri::command]
 async fn pick_album_folders(app: AppHandle) -> Result<Vec<String>, String> {
-    use tauri_plugin_dialog::{DialogExt, FilePath};
-    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<String>>();
-    // SAF (Android/iOS) has no folder picker; let the user select the first track of each album
-    // and take its parent folder, which is the same shape the desktop command returns.
+    // Android: ACTION_OPEN_DOCUMENT_TREE through the Kotlin plugin, which takes a persistable read
+    // grant and walks the tree. The shelf entry keeps the tree *and* the folder inside it, because
+    // one pick can hold several albums and removing one of them must not remove its siblings.
+    //
+    // The call blocks until the picker closes: the intent result is delivered on the Android main
+    // thread, so this waits from a blocking worker rather than from the async runtime.
+    #[cfg(target_os = "android")]
+    {
+        let handle = app
+            .state::<album_folder::AlbumFolder<tauri::Wry>>()
+            .0
+            .clone();
+        return tauri::async_runtime::spawn_blocking(move || album_folder::pick(&handle))
+            .await
+            .map_err(|e| format!("picker thread: {e}"))?;
+    }
+
     #[cfg(desktop)]
-    app.dialog()
-        .file()
-        .set_title("Choose album folders")
-        .pick_folders(move |paths: Option<Vec<FilePath>>| {
-            let v = paths
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| match p {
-                    FilePath::Path(p) => p.to_string_lossy().into_owned(),
-                    FilePath::Url(u) => u.to_string(),
-                })
-                .collect();
-            let _ = tx.send(v);
-        });
-    #[cfg(not(desktop))]
-    app.dialog()
-        .file()
-        .set_title("Choose album files")
-        .pick_files(move |paths: Option<Vec<FilePath>>| {
-            let v = paths
-                .unwrap_or_default()
-                .into_iter()
-                .map(|p| match p {
-                    FilePath::Path(p) => p.parent().unwrap_or(&p).to_string_lossy().into_owned(),
-                    FilePath::Url(u) => u.to_string(),
-                })
-                .collect();
-            let _ = tx.send(v);
-        });
-    rx.await.map_err(|e| format!("picker closed: {e}"))
+    {
+        use tauri_plugin_dialog::{DialogExt, FilePath};
+        let (tx, rx) = tokio::sync::oneshot::channel::<Vec<String>>();
+        app.dialog()
+            .file()
+            .set_title("Choose album folders")
+            .pick_folders(move |paths: Option<Vec<FilePath>>| {
+                let v = paths
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| match p {
+                        FilePath::Path(p) => p.to_string_lossy().into_owned(),
+                        FilePath::Url(u) => u.to_string(),
+                    })
+                    .collect();
+                let _ = tx.send(v);
+            });
+        rx.await.map_err(|e| format!("picker closed: {e}"))
+    }
+
+    #[cfg(not(any(desktop, target_os = "android")))]
+    Err("picking albums is not implemented on this platform".into())
 }
 
 #[tauri::command]
@@ -291,6 +324,12 @@ pub fn run() {
     )
     .init();
 
+    // Android has no filesystem path for a picked file, only a document URI. Install the opener
+    // before the engine thread exists, so the scanner and the decoder both resolve content://
+    // through the same ContentResolver call.
+    #[cfg(target_os = "android")]
+    audioflow_engine::source::set_opener(|uri| saf::open(uri));
+
     // `mut` is only needed on desktop, where the native menu is attached below.
     #[allow(unused_mut)]
     let mut builder = tauri::Builder::default();
@@ -314,6 +353,13 @@ pub fn run() {
             )?;
             Menu::with_items(app, &[&app_menu])
         });
+    }
+    // The Kotlin folder picker (ACTION_OPEN_DOCUMENT_TREE + persistable grant) is registered before
+    // any command can ask for one. On desktop the plugin body is empty, but it is only added on
+    // Android: the class it loads does not exist anywhere else.
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.plugin(album_folder::plugin());
     }
     builder
         .plugin(tauri_plugin_dialog::init())

@@ -484,9 +484,10 @@ Yang harus diselesaikan, bukan bug kecil:
 1. **Bit-perfect jujur.** AudioFlinger/AAudio umumnya meresample ke rate device (~48 kHz); tidak ada
    jalur exclusive seperti WASAPI/CoreAudio. Jangan klaim bit-exact di Android — lampu harus tetap
    dibaca dari `PipelineFacts`, dan kemungkinan besar mati. Ukur dulu sebelum berjanji.
-2. **Storage / SAF.** `pick_album_folders` + `library::scan` mengandalkan path filesystem; Android
-   pakai scoped storage + DocumentsProvider. Perlu capability/permission `tauri-plugin-dialog` dan
-   kemungkinan interface scanner alternatif yang menerima URI, bukan path.
+2. **Storage / SAF.** *Playback: selesai 2 Des 2026* — `engine::source` + opener JNI membaca
+   `content://` langsung (lihat "SAF playback selesai" di bawah). *Sisa:* grant persistable
+   (`ACTION_OPEN_DOCUMENT`/`_TREE` + `takePersistableUriPermission`) supaya shelf awet setelah
+   force-close, dan picking folder album, bukan sekadar daftar file.
 3. **Foreground service + audio focus + MediaSession.** Tanpa ini playback mati saat layar mati /
    app background, dan tombol media headphone tidak jalan. Butuh kode Kotlin/plugin Tauri.
 4. **UI mobile.** Deck 1180×820 + drag knob perlu reflow; VU dan path strip bisa tetap, tapi
@@ -503,6 +504,47 @@ dengan `#[cfg_attr(mobile, tauri::mobile_entry_point)]`; `main.rs` cuma wrapper.
 mendapat `[lib] crate-type = ["staticlib", "cdylib", "rlib"]` karena Tauri Android build dengan
 `--lib`. Menu native di-gate `#[cfg(desktop)]`; `pick_album_folders` memakai `pick_folders` di desktop
 dan `pick_files` + parent folder di mobile (SAF belum benar-benar teruji).
+
+**SAF playback selesai 2 Des 2026.** Satu file `content://` sekarang bisa diputar tanpa
+menyalin apa pun ke app:
+
+- `engine::source` adalah satu-satunya pintu byte. Ia menyimpan `fn(&str) -> io::Result<Box<dyn
+  ReadSeek>>` di `OnceLock`; default-nya `File::open`, jadi desktop dan test tidak butuh setup.
+  Decoder, DSD reader, tag reader (`lofty::Probe` lewat `BufReader`), dan scanner semuanya
+  memanggil `source::open` — bukan `File::open` — sehingga satu URI cukup didaftarkan sekali di
+  `run()`.
+- `crates/app/src/saf.rs` (cfg android) menyelesaikan URI lewat JNI:
+  `ContentResolver.openFileDescriptor(uri, "r")` → `detachFd()` → `File::from_raw_fd`. Java tidak
+  lagi memiliki fd itu, jadi tidak ada double close, dan sisanya `Read + Seek` biasa.
+- **Exception JNI wajib dibersihkan.** `SecurityException` dari grant yang hilang dikembalikan jni
+  sebagai error tetapi tetap *pending* di thread; saat thread detach, JVM mematikan seluruh proses.
+  `saf::open` memanggil `env.exception_clear()` lalu melaporkannya sebagai error biasa.
+- Picker Tauri mengembalikan file URI, bukan folder. Satu pilihan = satu album: shelf menyimpan satu
+  entri opaque per pilihan (JSON array URI), `library::album_from_uris` menyusun reel-nya, dan
+  `saf_shelf` menyalin entri shelf itu ke `Reel.dir` supaya identitas reel sama dengan identitas
+  shelf (kalau tidak, tombol × tidak menemukan apa pun untuk dihapus).
+- Fallback nama untuk URI: `file_stem`/`file_name` dari `Path` menghasilkan
+  `primary%3AMusic%2F…` dan `document`. `album_from_uris` mengganti *hanya* fallback itu dengan
+  segmen URI yang sudah di-percent-decode; tag asli selalu menang.
+
+Verifikasi di emulator `af36` (API 36, x86_64): pilih 2 file → `1 album · 2 tracks` / CONTINUOUS,
+track 1 berbunyi (posisi maju, VU −6 dB, TP −21.1), transisi ke track 2 mulus, lalu `END OF REEL`.
+`SRC 44.1 → 48 kHz` aktif seperti yang diprediksi, jadi lampu BIT PERFECT memang mati di Android —
+itu AAudio/AudioFlinger, bukan bug engine.
+
+Catatan yang jujur untuk rilis: emulator melaporkan `late callback` (worst ~78 ms) dan `lost 0.06 s`
+lewat SRC. Belum jelas itu HAL emulator (swiftshader, tanpa hardware audio) atau latensi
+`content://` yang lewat FUSE. Ukur di device nyata sebelum menyimpulkan apa pun soal latency.
+
+**Utang: shelf tidak selamat dari force-close.** `tauri-plugin-dialog` membuka picker dengan
+`Intent.ACTION_GET_CONTENT`, yang grant bacanya hanya seumur task; setelah proses mati URI-nya
+ditolak. Karena itu `load_prefs` mengosongkan shelf di Android (sebelum opener membersihkan
+exception, ini bahkan mematikan proses). Arah perbaikannya sudah diputuskan dan **bukan** menyalin
+file atau retry diam-diam: bikin helper JNI kecil sendiri (Kotlin/Java atau langsung JNI) yang
+membuka `Intent.ACTION_OPEN_DOCUMENT` (dan `ACTION_OPEN_DOCUMENT_TREE` untuk "Add album folder"),
+lalu memanggil `ContentResolver.takePersistableUriPermission(uri,
+FLAG_GRANT_READ_URI_PERMISSION)`. Grant persistable itu yang membuat shelf awet setelah force-close
+dan reboot, sekaligus jalan untuk picking folder — sesuatu yang plugin dialog sekarang tidak bisa.
 
 Jebakan yang sudah teratasi saat build:
 

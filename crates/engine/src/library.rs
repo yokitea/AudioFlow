@@ -10,8 +10,9 @@
 
 use std::path::{Path, PathBuf};
 
+use lofty::file::TaggedFile;
 use lofty::prelude::*;
-use lofty::probe::read_from_path;
+use lofty::probe::Probe;
 use lofty::tag::Tag;
 
 use crate::decoder;
@@ -129,7 +130,7 @@ pub fn inspect(path: &Path, index: u32) -> Result<TrackInfo> {
     };
     if info.duration_frames == 0 {
         // fall back to lofty's duration estimate
-        if let Ok(tf) = read_from_path(path) {
+        if let Some(tf) = read_tags(path) {
             let d = tf.properties().duration();
             let secs = d.as_secs_f64() + d.subsec_micros() as f64 / 1e6;
             info.duration_secs = secs;
@@ -150,7 +151,7 @@ pub fn inspect(path: &Path, index: u32) -> Result<TrackInfo> {
     }
 
     // Tags from lofty: broader format coverage than the decoder's metadata queue.
-    if let Ok(tf) = read_from_path(path) {
+    if let Some(tf) = read_tags(path) {
         for tag in tf.tags() {
             let g = |k: ItemKey| str_of(tag, k);
             if info.title.is_empty() {
@@ -211,6 +212,19 @@ pub fn inspect(path: &Path, index: u32) -> Result<TrackInfo> {
     Ok(info)
 }
 
+/// Tags read through the same opener the audio uses, so a `content://` URI on Android is tagged
+/// exactly like a path on desktop. Returns `None` rather than an error: a file whose tags cannot be
+/// parsed is still playable, and its title falls back to the file name below.
+fn read_tags(path: &Path) -> Option<TaggedFile> {
+    use std::io::BufReader;
+    let reader = crate::source::open(&path.to_string_lossy()).ok()?;
+    Probe::new(BufReader::new(reader))
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()
+}
+
 fn num_field(tag: &Tag, key: ItemKey) -> Option<u32> {
     let s = str_of(tag, key);
     let s = s.trim();
@@ -254,6 +268,9 @@ pub struct Reel {
     pub artist: String,
     pub year: Option<u32>,
     pub genre: String,
+    /// The shelf entry this reel was read from: a folder path on desktop, the picker selection
+    /// (a `content://` URI, or the JSON array one pick returns) on Android. The deck uses it as the
+    /// reel's identity — to keep the selection across a rescan and to remove the right entry.
     pub dir: String,
     pub tracks: Vec<TrackInfo>,
     pub duration_secs: f64,
@@ -848,8 +865,23 @@ fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<(
         return Ok(());
     }
 
-    // Order by disc, then track number, then filename. Filenames in a real rip start 01..10, which
-    // is the fallback that makes an untagged album come out right without a tag database.
+    sort_tracks(&mut ts);
+
+    let folder_name = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+    out.push(reel_from_tracks(
+        folder_name,
+        dir.to_string_lossy().into_owned(),
+        ts,
+    ));
+    Ok(())
+}
+
+/// Order by disc, then track number, then address. Filenames in a real rip start 01..10, which is
+/// the fallback that makes an untagged album come out right without a tag database.
+fn sort_tracks(ts: &mut [TrackInfo]) {
     ts.sort_by(|a, b| {
         (a.disc_no.unwrap_or(1), a.track_no.unwrap_or(9999), &a.path).cmp(&(
             b.disc_no.unwrap_or(1),
@@ -860,13 +892,15 @@ fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<(
     for (i, t) in ts.iter_mut().enumerate() {
         t.index = i as u32;
     }
+}
 
+/// Assemble the reel the deck shows: album label, artist, geometry and the gapless claim.
+///
+/// Split out from `push_reel` because Android does not scan a directory: it is handed the files the
+/// listener picked, and the album label comes from the document URI instead of `read_dir`.
+fn reel_from_tracks(folder_name: String, dir: String, ts: Vec<TrackInfo>) -> Reel {
     // Album name: the tag if the files agree on one, otherwise the folder name. Requiring agreement
     // is what stops a single stray "Let It Be" tag from becoming a one-track album.
-    let folder_name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| dir.to_string_lossy().into_owned());
     let tag_album = ts[0].album.clone();
     let all_agree = !tag_album.is_empty() && ts.iter().all(|t| t.album == tag_album);
     let mut album_name = if all_agree {
@@ -913,18 +947,159 @@ fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<(
     let same_rate = ts.iter().all(|t| t.sample_rate == sample_rate);
     let continuous = same_rate && ts.iter().all(|t| t.frame_count_exact);
 
-    out.push(Reel {
+    Reel {
         album: album_name,
         artist,
         year,
         genre: ts[0].genre.clone(),
-        dir: dir.to_string_lossy().into_owned(),
+        dir,
         tracks: ts,
         duration_secs,
         sample_rate,
         bits,
         codec,
         continuous,
-    });
-    Ok(())
+    }
+}
+
+/// One audio document a platform walker found, with the names the provider reported.
+///
+/// Android is the only producer today: the Storage Access Framework never hands out a directory to
+/// walk, only a tree whose contents the provider can list. Rust is handed the addresses and the
+/// display names so the engine keeps its one job — reading audio — and still has something to show
+/// when the file carries no tags.
+pub struct PickedFile {
+    pub uri: String,
+    /// Display name from the provider, extension included.
+    pub name: String,
+}
+
+/// Build the reel for one folder of picked documents. `label` is the folder as the listener sees
+/// it, which for the picked folder itself is the tree's display name.
+///
+/// `None` means nothing in this folder could be read: the caller should say so rather than put an
+/// empty album on the shelf.
+pub fn album_from_picked(files: &[PickedFile], label: &str) -> Option<Reel> {
+    let mut ts: Vec<TrackInfo> = Vec::with_capacity(files.len());
+    for f in files {
+        match inspect(Path::new(&f.uri), 0) {
+            Ok(mut t) => {
+                // The scanner names an untagged file after its address, and on SAF that address is
+                // a document id ("…/document/1234" or "primary%3AMusic%2F…"). The provider's
+                // display name is the real one. A tag always wins, which is why this only replaces
+                // the fallback rather than assigning unconditionally.
+                let stem_from_uri = Path::new(&f.uri)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned());
+                if stem_from_uri.as_deref() == Some(t.title.as_str()) {
+                    t.title = display_stem(&f.name);
+                }
+                // Same fallback for the album: `inspect` guessed it from the parent of the address,
+                // which for a document id is "document" or a number. The folder the walker found
+                // the file in is the album here.
+                let parent_from_uri = Path::new(&f.uri)
+                    .parent()
+                    .and_then(|p| p.file_name())
+                    .map(|s| s.to_string_lossy().into_owned());
+                if t.album.is_empty() || parent_from_uri.as_deref() == Some(t.album.as_str()) {
+                    t.album = label.to_string();
+                }
+                ts.push(t);
+            }
+            Err(e) => log::debug!("skip {}: {e}", f.uri),
+        }
+    }
+    if ts.is_empty() {
+        return None;
+    }
+    sort_tracks(&mut ts);
+    // `dir` is left empty: the app fills it with the shelf entry, which is the only thing that
+    // identifies a pick across a rescan.
+    Some(reel_from_tracks(label.to_string(), String::new(), ts))
+}
+
+/// A file name without its extension, trimmed. "01 Tone.flac" → "01 Tone".
+fn display_stem(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(stem, _)| stem)
+        .unwrap_or(name)
+        .trim()
+        .to_string()
+}
+
+#[cfg(test)]
+mod picked_tests {
+    use super::{album_from_picked, PickedFile};
+    use std::path::Path;
+
+    /// A minimal but valid WAV: 16 bit, mono, 8 kHz, 1000 silent frames. Enough for the decoder to
+    /// report geometry, which is all the reel needs.
+    fn write_wav(dir: &Path, name: &str) -> String {
+        let data_len = 1000u32 * 2;
+        let mut hdr = Vec::with_capacity(44);
+        hdr.extend_from_slice(b"RIFF");
+        hdr.extend_from_slice(&(36 + data_len).to_le_bytes());
+        hdr.extend_from_slice(b"WAVEfmt ");
+        hdr.extend_from_slice(&16u32.to_le_bytes());
+        hdr.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        hdr.extend_from_slice(&1u16.to_le_bytes()); // mono
+        hdr.extend_from_slice(&8000u32.to_le_bytes());
+        hdr.extend_from_slice(&(8000u32 * 2).to_le_bytes());
+        hdr.extend_from_slice(&2u16.to_le_bytes());
+        hdr.extend_from_slice(&16u16.to_le_bytes());
+        hdr.extend_from_slice(b"data");
+        hdr.extend_from_slice(&data_len.to_le_bytes());
+        hdr.extend(std::iter::repeat_n(0u8, data_len as usize));
+
+        let file = dir.join(name);
+        std::fs::write(&file, hdr).unwrap();
+        file.to_string_lossy().into_owned()
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("audioflow-picked-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_folder_of_documents_becomes_one_album_with_the_provider_names() {
+        let dir = temp_dir("album");
+        let one = write_wav(&dir, "01 tone.wav");
+        let two = write_wav(&dir, "02 tone.wav");
+        let files = vec![
+            // The display names deliberately differ from the file names: a provider is free to
+            // report a title that has nothing to do with the document id, and that name is what the
+            // listener must see.
+            PickedFile {
+                uri: one,
+                name: "One Tone.wav".into(),
+            },
+            PickedFile {
+                uri: two,
+                name: "Two Tone.wav".into(),
+            },
+        ];
+
+        let reel = album_from_picked(&files, "Test Album").expect("two readable files are a reel");
+        assert_eq!(reel.album, "Test Album");
+        assert_eq!(reel.tracks.len(), 2);
+        assert_eq!(reel.tracks[0].title, "One Tone");
+        assert_eq!(reel.tracks[1].title, "Two Tone");
+        // The scanner's folder guess must not survive as the album: on Android it is the parent of
+        // a document id, not a folder name.
+        assert!(reel.tracks.iter().all(|t| t.album == "Test Album"));
+        assert_eq!(reel.dir, "");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pick_where_nothing_can_be_read_is_not_an_album() {
+        let files = vec![PickedFile {
+            uri: "content://com.example.provider/document/1234".into(),
+            name: "Ghost.wav".into(),
+        }];
+        assert!(album_from_picked(&files, "Ghosts").is_none());
+    }
 }

@@ -37,6 +37,7 @@ pub mod pipeline;
 #[cfg(feature = "output")]
 pub mod player;
 pub mod resampler;
+pub mod source;
 
 pub use error::{EngineError, Result};
 pub use library::{album as album_at, inspect as inspect_file, Reel};

@@ -18,7 +18,7 @@
 //! - **SACD ISO** (`.iso`), which is an ISO-9660 volume wrapping a DSDIFF area, usually DST.
 //! - **DVD-Audio** (`AUDIO_TS`, MLP), which needs a Meridian Lossless Packing decoder.
 
-use std::fs::File;
+use crate::source::ReadSeek;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -79,7 +79,7 @@ impl DsdInfo {
 
 /// A sequential DSD bit source, channel-interleaved as `Vec<i8>` (+1/-1).
 pub struct DsdStream {
-    file: File,
+    file: Box<dyn ReadSeek>,
     info: DsdInfo,
     /// Where the payload starts.
     data: u64,
@@ -107,13 +107,23 @@ fn le64(b: &[u8]) -> u64 {
 
 impl DsdStream {
     pub fn open(path: &Path) -> Result<Self> {
-        let mut f =
-            File::open(path).map_err(|e| EngineError::Io(format!("{}: {e}", path.display())))?;
+        let mut f = crate::source::open(&path.to_string_lossy())?;
         let mut magic = [0u8; 4];
         f.read_exact(&mut magic)
             .map_err(|e| EngineError::Io(format!("{}: {e}", path.display())))?;
+        // The DSF header check needs the file length. Measure it here, through the same reader, so
+        // a content:// URI on Android answers the same as a path on desktop; a provider that
+        // cannot seek reports 0, and the check below simply has nothing to compare against.
+        let file_len = match f.seek(SeekFrom::End(0)) {
+            Ok(n) => {
+                f.seek(SeekFrom::Start(0))
+                    .map_err(|e| EngineError::Io(format!("{}: {e}", path.display())))?;
+                n
+            }
+            Err(_) => 0,
+        };
         if &magic == b"DSD " {
-            Self::open_dsf(f, path)
+            Self::open_dsf(f, path, file_len)
         } else if &magic == b"FORM" {
             Self::open_dff(f, path)
         } else {
@@ -135,7 +145,7 @@ impl DsdStream {
     ///
     /// `sample_freq` is the DSD bit rate divided by 8 (352 800 for DSD64) and
     /// `sample_block_size` is in *bits* per channel, so the byte count is `/ 8`.
-    fn open_dsf(mut f: File, path: &Path) -> Result<Self> {
+    fn open_dsf(mut f: Box<dyn ReadSeek>, path: &Path, file_len: u64) -> Result<Self> {
         let mut head = [0u8; 32];
         f.seek(SeekFrom::Start(0))?;
         f.read_exact(&mut head)
@@ -184,10 +194,7 @@ impl DsdStream {
                     // A field that exceeds the file is a sign the chunk ids were misaligned — e.g.
                     // a writer that emitted "data " with its padding space, which shifts everything
                     // by a byte. Refuse rather than report a 20-hour album.
-                    let file_len = f.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
-                    if bytes_per_channel * 8 > file_len.saturating_mul(8).max(1)
-                        && bytes_per_channel > file_len
-                    {
+                    if file_len > 0 && bytes_per_channel > file_len {
                         return Err(EngineError::Unsupported(format!(
                             "{}: DSF data chunk claims {bytes_per_channel} bytes per channel in a {file_len} byte file",
                             path.display()
@@ -244,7 +251,7 @@ impl DsdStream {
 
     /// DSDIFF is IFF: `id(4) size(4 BE) body`, `FORM`/`DSD ` wrapping `FVER`, `PROP` and the audio
     /// chunk. Sizes do not include their own field, and odd-sized chunks are pad-byte aligned.
-    fn open_dff(mut f: File, path: &Path) -> Result<Self> {
+    fn open_dff(mut f: Box<dyn ReadSeek>, path: &Path) -> Result<Self> {
         let mut h = [0u8; 12];
         f.seek(SeekFrom::Start(0))?;
         f.read_exact(&mut h)

@@ -33,6 +33,7 @@
     stFold: $('stFold'), stOut: $('stOut'), pathTail: $('pathTail'),
     kPlay: $('kPlay'), kPause: $('kPause'), kStop: $('kStop'), kNext: $('kNext'), kPrev: $('kPrev'),
     kRew: $('kRew'), kFwd: $('kFwd'),
+    rack: $('rack'), btnShelf: $('btnShelf'), btnShelfClose: $('btnShelfClose'),
     albumList: $('albumList'), trackList: $('trackList'), contFlag: $('contFlag'),
     scanInfo: $('scanInfo'), btnOpen: $('btnOpen'), btnApply: $('btnApply'),
     btnClear: $('btnClear'), reelEnd: $('reelEnd'), reelEndName: $('reelEndName'),
@@ -432,12 +433,19 @@
     }
   }
 
+  function setShelfOpen(open) {
+    els.rack.classList.toggle('shelf-open', !!open);
+  }
+
   function selectAlbum(i) {
     state.album = i;
     var r = state.reels[i];
     state.selectedDir = r ? (r.dir || '') : '';
     renderAlbums();
     renderTracks();
+    // On a phone the drawer covered the deck. Choosing an album is the moment the listener wants
+    // to see the needles and the transport again.
+    if (window.matchMedia && window.matchMedia('(max-width: 700px)').matches) setShelfOpen(false);
   }
 
   /// Index of the reel whose folder is `dir`, or -1. The shelf and the engine are re-read together,
@@ -910,6 +918,8 @@
     }).catch(function (e) { toast('drag & drop unavailable: ' + e, true); });
   }
 
+  els.btnShelf.addEventListener('click', function () { setShelfOpen(true); });
+  els.btnShelfClose.addEventListener('click', function () { setShelfOpen(false); });
   bindDangerButton(els.btnClear, 'Clear', clearShelf);
   bindDangerButton(els.btnEndClear, 'Clear shelf', clearShelf);
   els.btnReplay.addEventListener('click', function () { transport('play'); });

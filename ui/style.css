@@ -760,6 +760,9 @@ input[type="range"]::-moz-range-thumb {
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 .toast.err { border-color: #7a2a1e; color: #ffd9d0; }
 
+/* The drawer handles live in both panels but only a phone needs them. */
+.shelfbtn, .shelfclose { display: none; }
+
 /* A 1024x600 second panel is still a desk, not a phone. Two columns fit with a slimmer shelf.
    The old rule stacked the shelf under the deck; because the rack was height-locked, that made the
    deck give up the space instead, and the first thing to go was the VU meters. */
@@ -914,4 +917,64 @@ input[type="range"]::-moz-range-thumb {
 @media (max-width: 1000px), (max-height: 700px) {
   .reelend { left: 20px; right: 16px; bottom: 10px; gap: 7px; padding: 7px 9px; }
   .reelendhint { display: none; }
+}
+
+/* ------------------------------------------------------------------ phone
+    Below 700px the shelf becomes a drawer over the deck. The instruments keep their aspect and
+    the transport keeps its keys; what gives way is the tape bay and the second column. */
+@media (max-width: 700px) {
+  body { padding: 8px; }
+  .rack { gap: 8px; }
+  .deck { min-height: 0; }
+  .deckface { padding: 10px 12px 8px 16px; gap: 8px; }
+  .brand { gap: 8px; }
+  .logo { font-size: 18px; }
+  .sub { font-size: 8px; }
+  .shelfbtn, .shelfclose { display: inline-block; }
+
+  .tapebay {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 84px;
+    gap: 6px;
+    padding: 4px 6px 2px;
+  }
+  .reels { max-height: 112px; }
+  .bayplate { flex-direction: row; flex-wrap: wrap; gap: 4px 12px; padding: 6px 8px; }
+  .bayplate .row { flex: 1 1 38%; }
+  .gainpod { flex: 0 0 auto; padding: 0; gap: 0; }
+  .gainknob { width: 38px; height: 38px; padding: 2px; }
+  .gaindial { inset: 2px; }
+
+  /* centre column goes above the two needles, which stay side by side and square-ish */
+  .meterrow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .centercolumn {
+    grid-column: 1 / -1;
+    order: -1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px 8px;
+  }
+  .counterdigits { font-size: 20px; }
+  .meterbox { padding: 5px 5px 4px; }
+
+  .transport { padding: 6px 12px 10px 16px; }
+  .keys { gap: 4px; }
+  .key { padding: 6px 7px; font-size: 10px; }
+  .key.wide { flex: 1 1 60px; }
+  .scrubhead { font-size: 10px; }
+
+  /* the drawer is the old panel, now floating above the deck with its own scroll */
+  .side { display: none; }
+  .rack.shelf-open .side {
+    display: flex;
+    position: fixed;
+    inset: 8px;
+    z-index: 40;
+    max-height: none;
+  }
+  .split { grid-template-columns: minmax(0, 1fr); }
+  .sidehead { flex-wrap: wrap; }
 }

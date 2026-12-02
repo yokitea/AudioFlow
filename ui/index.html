@@ -18,6 +18,8 @@
       <div class="brand">
         <span class="logo">AudioFlow</span>
         <span class="sub">AF&#8209;1 &nbsp;reference transport</span>
+        <!-- On a phone the library is a drawer, not a second column. The deck keeps its height. -->
+        <button class="btn shelfbtn" id="btnShelf" title="shelf and output controls">SHELF</button>
       </div>
 
       <!-- tape path + reels -->
@@ -162,6 +164,7 @@
   <!-- ---------------------------------------------------------------- -->
   <aside class="side">
     <div class="sidehead">
+      <button class="btn shelfclose" id="btnShelfClose" title="back to the deck">BACK</button>
       <button class="btn" id="btnOpen">Add albums…</button>
       <button class="btn" id="btnClear" title="take every album off the shelf">Clear</button>
       <span class="scaninfo" id="scanInfo">no shelf yet</span>

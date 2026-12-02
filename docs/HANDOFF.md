@@ -490,8 +490,13 @@ Yang harus diselesaikan, bukan bug kecil:
    force-close, dan picking folder album, bukan sekadar daftar file.
 3. **Foreground service + audio focus + MediaSession.** Tanpa ini playback mati saat layar mati /
    app background, dan tombol media headphone tidak jalan. Butuh kode Kotlin/plugin Tauri.
-4. **UI mobile.** Deck 1180×820 + drag knob perlu reflow; VU dan path strip bisa tetap, tapi
-   panel kanan harus collapsible.
+4. ~~**UI mobile.** Deck 1180×820 + drag knob perlu reflow; VU dan path strip bisa tetap, tapi
+   panel kanan harus collapsible.~~ **Fixed 2 Des 2026.** Di bawah 700px shelf jadi drawer: tombol
+   `SHELF` di brand row membuka `.rack.shelf-open`, `BACK` di sidehead menutupnya, dan memilih album
+   otomatis menutup drawer. Reels + bayplate jadi satu kolom, center column (counter/guard/lamp)
+   pindah ke atas, dua VU tetap bersebeluhan dengan aspect-ratio asli, keys transport wrap. Diuji di
+   browser 430px: `scrollWidth == innerWidth`, drawer `display:none → flex`, posisi `fixed`, control
+   Add albums tetap kelihatan. Belum diuji di emulator/device nyata.
 5. **Toolchain & signing.** Android Studio SDK+NDK, `rustup target add aarch64-linux-android`,
    keystore untuk APK/AAB. Jangan campur dengan rilis 0.1.0.
 

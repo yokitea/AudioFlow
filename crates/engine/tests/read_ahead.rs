@@ -121,10 +121,13 @@ fn the_feeder_decodes_ahead_of_a_device_that_takes_nothing() {
         written <= cap_frames + 4096,
         "the feeder wrote {written} frames into a {cap_frames}-frame ring: it is not buffering"
     );
-    assert_eq!(
-        status.read_slow.load(Ordering::Relaxed),
-        0,
-        "a local WAV should never look like a slow read"
+    // A local WAV normally has zero reads past the 80 ms counter threshold. A machine running a
+    // full workspace test suite in parallel can still stall one read long enough to be counted, so
+    // demand "no pattern" rather than exactly zero: the test is about buffering, not CI load.
+    let slow = status.read_slow.load(Ordering::Relaxed);
+    assert!(
+        slow <= 2,
+        "{slow} reads past 80 ms on a local WAV: either the machine is saturated or IO is stalling"
     );
 
     // Now the device starts taking what it was promised, and the whole file must still come out

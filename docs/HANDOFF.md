@@ -460,6 +460,15 @@ Titik sentuh yang biasanya cukup satu-dua file:
 
 ### Android / 0.2.0 (dimulai setelah 0.1.0 Final publish, 1 Des 2026)
 
+**Aturan scope (2 Des 2026, jangan ditawar lagi):** 0.2.0 adalah **porting murni 0.1.0 ke Android** —
+parity, bukan "Android edition plus fitur". Semua yang masuk harus punya padanan di desktop: SAF
+document-tree + persistable grant = "Add albums…" + `audioflow.json`, `source::open` lewat
+`content://` = `File::open`, drawer SHELF = panel kanan, foreground service + MediaSession = app
+tetap bunyi saat jendela nggak focus. **Dilarang** menyelipkan EQ/crossfeed, shuffle/repeat/queue
+manual, resume playback, sleep timer, album art, atau verifikasi bit-perfect sekali klik — itu
+semua **0.3.0**. Versi di `Cargo.toml`/`tauri.conf.json` baru di-bump saat rilis 0.2.0, bukan sekarang:
+0.1.0 sudah **close**, jangan sentuh CI/tag/release lagi.
+
 Layak bro, tapi bukan sekadar build ulang. Yang sudah dicek:
 
 - `cpal 0.18.2` punya backend Android: `src/platform/mod.rs` memilih `AAudioHost` untuk
@@ -572,6 +581,10 @@ Desktop tetap hijau: fmt, 69 test engine, test app, dan release build.
 Perubahan Android ini **tidak** masuk `v0.1.0-final` yang sudah published; itu rilis 0.1.0.
 
 ## Rilis
+
+**Roadmap versi (2 Des 2026):** `0.1.0` = player lossless desktop, **closed** — jangan diubah lagi.
+`0.2.0` = porting Android murni, tanpa fitur baru. `0.3.0` = kumpulan fitur tambahan (lihat tabel
+usulan audit). Jangan campur ketiganya dalam satu commit/rilis.
 
 **0.1.0 Final = satu-satunya tag & release: `v0.1.0-final`**, di-publish 1 Des 2026 dari commit
 `5105ef3` setelah CI hijau tanpa job macOS. Isinya 10 asset yang di-upload manual — `.deb`, `.rpm`,

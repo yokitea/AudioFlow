@@ -111,9 +111,9 @@ impl DsdStream {
         let mut magic = [0u8; 4];
         f.read_exact(&mut magic)
             .map_err(|e| EngineError::Io(format!("{}: {e}", path.display())))?;
-        // The DSF header check needs the file length. Measure it here, through the same reader, so
-        // a content:// URI on Android answers the same as a path on desktop; a provider that
-        // cannot seek reports 0, and the check below simply has nothing to compare against.
+        // The DSF header check needs the file length. Measure it here, through the same reader;
+        // a stream that cannot seek reports 0, and the check below simply has nothing to compare
+        // against.
         let file_len = match f.seek(SeekFrom::End(0)) {
             Ok(n) => {
                 f.seek(SeekFrom::Start(0))

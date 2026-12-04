@@ -2,8 +2,7 @@
 
 Catatan serah-terima buat siapa pun (termasuk aku sendiri enam bulan lagi) yang mau lanjut nambah
 fitur. Isinya: di mana kodenya, aturan yang jangan dilanggar, cara verifikasi di deck beneran, dan
-jebakan yang sudah makan waktu. Ditulis 29 Nov 2026, diperbarui 30 Nov 2026 di checkout Windows
-`D:\AudioFlow` (rilis `v0.1.0`; perubahan terakhir: perbaikan F64, build Windows, dan catatan Linux).
+jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 
 > **Update audit 29 Nov 2026:** seek tidak lagi membuang frame lama secara realtime. Feeder naikkan
 > `flush_seq`, callback membuang seluruh isi ring dalam satu callback lalu meng-ack lewat
@@ -511,133 +510,11 @@ Titik sentuh yang biasanya cukup satu-dua file:
 | **Verifikasi bit-perfect sekali klik** | pakai ulang logika test `flac_library` (MD5 vs STREAMINFO) | Unik buat deck audiophile; hasilnya ditampilkan, bukan cuma janji lampu. |
 | **Shuffle / repeat / queue manual** | `player.rs` + `deck.js` | **Paling hati-hati**: `starts[]` dan posisi dihitung dari urutan reel, queue harus kelihatan feeder. |
 
-### Android / 0.2.0 (dimulai setelah 0.1.0 Final publish, 1 Des 2026)
-
-**Aturan scope (2 Des 2026, jangan ditawar lagi):** 0.2.0 adalah **porting murni 0.1.0 ke Android** —
-parity, bukan "Android edition plus fitur". Semua yang masuk harus punya padanan di desktop: SAF
-document-tree + persistable grant = "Add albums…" + `audioflow.json`, `source::open` lewat
-`content://` = `File::open`, drawer SHELF = panel kanan, foreground service + MediaSession = app
-tetap bunyi saat jendela nggak focus. **Dilarang** menyelipkan EQ/crossfeed, shuffle/repeat/queue
-manual, resume playback, sleep timer, album art, atau verifikasi bit-perfect sekali klik — itu
-semua **0.3.0**. Versi di `Cargo.toml`/`tauri.conf.json` baru di-bump saat rilis 0.2.0, bukan sekarang:
-0.1.0 sudah **close**, jangan sentuh CI/tag/release lagi.
-
-Layak bro, tapi bukan sekadar build ulang. Yang sudah dicek:
-
-- `cpal 0.18.2` punya backend Android: `src/platform/mod.rs` memilih `AAudioHost` untuk
-  `target_os = "android"` (Cargo.toml memuat `ndk`, `ndk-context`, `jni`, `audio_thread_priority`).
-  Jadi jalur output engine bisa tetap native low-latency, bukan lewat mixer Java.
-- `symphonia`, `rubato`, `rtrb`, `lofty`, `parking_lot` adalah Rust murni → portabel.
-- Tauri 2.12.7 mendukung `cargo tauri android init|dev|build`; UI `ui/` plain JS jalan di WebView.
-- **Toolchain terpasang 1 Des 2026** (tanpa sudo): NDK `r30-beta3` diekstrak ke
-  `$ANDROID_HOME/ndk/android-ndk-r30-beta3` (2,3 GB), Android command-line tools 23.0 di
-  `$ANDROID_HOME/cmdline-tools/latest`, SDK platform 35 + 36, build-tools 35.0.0 + 36.0.0,
-  platform-tools 37.0.3, dan target Rust `aarch64-linux-android` + `x86_64-linux-android`.
-  Env `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `ANDROID_NDK_HOME`, `NDK_HOME` ditulis ke
-  `~/.config/environment.d/50-android-ndk.conf` dan `~/.profile`.
-- Verifikasi awal **sudah hijau**: `cargo check -p audioflow-engine --no-default-features --target
-  aarch64-linux-android` ✅ dan `cargo check -p audioflow-engine --target aarch64-linux-android` ✅
-  (backend `ndk`/`jni`/AAudio ikut ter-compile). Ini baru check, belum build/run di emulator atau
-  device. Gradle/Tauri butuh SDK + keystore; belum dicoba. NDK-nya beta — kalau Gradle komplain,
-  ganti ke stable.
-
-Yang harus diselesaikan, bukan bug kecil:
-
-1. **Bit-perfect jujur.** AudioFlinger/AAudio umumnya meresample ke rate device (~48 kHz); tidak ada
-   jalur exclusive seperti WASAPI/CoreAudio. Jangan klaim bit-exact di Android — lampu harus tetap
-   dibaca dari `PipelineFacts`, dan kemungkinan besar mati. Ukur dulu sebelum berjanji.
-2. **Storage / SAF.** *Playback: selesai 2 Des 2026* — `engine::source` + opener JNI membaca
-   `content://` langsung (lihat "SAF playback selesai" di bawah). *Sisa:* grant persistable
-   (`ACTION_OPEN_DOCUMENT`/`_TREE` + `takePersistableUriPermission`) supaya shelf awet setelah
-   force-close, dan picking folder album, bukan sekadar daftar file.
-3. **Foreground service + audio focus + MediaSession.** Tanpa ini playback mati saat layar mati /
-   app background, dan tombol media headphone tidak jalan. Butuh kode Kotlin/plugin Tauri.
-4. ~~**UI mobile.** Deck 1180×820 + drag knob perlu reflow; VU dan path strip bisa tetap, tapi
-   panel kanan harus collapsible.~~ **Fixed 2 Des 2026.** Di bawah 700px shelf jadi drawer: tombol
-   `SHELF` di brand row membuka `.rack.shelf-open`, `BACK` di sidehead menutupnya, dan memilih album
-   otomatis menutup drawer. Reels + bayplate jadi satu kolom, center column (counter/guard/lamp)
-   pindah ke atas, dua VU tetap bersebeluhan dengan aspect-ratio asli, keys transport wrap. Diuji di
-   browser 430px: `scrollWidth == innerWidth`, drawer `display:none → flex`, posisi `fixed`, control
-   Add albums tetap kelihatan. Belum diuji di emulator/device nyata.
-5. **Toolchain & signing.** Android Studio SDK+NDK, `rustup target add aarch64-linux-android`,
-   keystore untuk APK/AAB. Jangan campur dengan rilis 0.1.0.
-
-Urutan kerja: scaffold Android → check compile engine → playback satu file dari SAF → foreground
-service → UI mobile → metering jujur → tuning latency. Masuk **0.2.0**, jangan hotfix.
-
-**Scaffold selesai 1 Des 2026:** `cargo tauri android init --ci --skip-targets-install` membuat
-`crates/app/gen/android/`. Kode shell dipindah ke `crates/app/src/lib.rs` sebagai `pub fn run()`
-dengan `#[cfg_attr(mobile, tauri::mobile_entry_point)]`; `main.rs` cuma wrapper. `Cargo.toml`
-mendapat `[lib] crate-type = ["staticlib", "cdylib", "rlib"]` karena Tauri Android build dengan
-`--lib`. Menu native di-gate `#[cfg(desktop)]`; `pick_album_folders` memakai `pick_folders` di desktop
-dan `pick_files` + parent folder di mobile (SAF belum benar-benar teruji).
-
-**SAF playback selesai 2 Des 2026.** Satu file `content://` sekarang bisa diputar tanpa
-menyalin apa pun ke app:
-
-- `engine::source` adalah satu-satunya pintu byte. Ia menyimpan `fn(&str) -> io::Result<Box<dyn
-  ReadSeek>>` di `OnceLock`; default-nya `File::open`, jadi desktop dan test tidak butuh setup.
-  Decoder, DSD reader, tag reader (`lofty::Probe` lewat `BufReader`), dan scanner semuanya
-  memanggil `source::open` — bukan `File::open` — sehingga satu URI cukup didaftarkan sekali di
-  `run()`.
-- `crates/app/src/saf.rs` (cfg android) menyelesaikan URI lewat JNI:
-  `ContentResolver.openFileDescriptor(uri, "r")` → `detachFd()` → `File::from_raw_fd`. Java tidak
-  lagi memiliki fd itu, jadi tidak ada double close, dan sisanya `Read + Seek` biasa.
-- **Exception JNI wajib dibersihkan.** `SecurityException` dari grant yang hilang dikembalikan jni
-  sebagai error tetapi tetap *pending* di thread; saat thread detach, JVM mematikan seluruh proses.
-  `saf::open` memanggil `env.exception_clear()` lalu melaporkannya sebagai error biasa.
-- Picker Tauri mengembalikan file URI, bukan folder. Satu pilihan = satu album: shelf menyimpan satu
-  entri opaque per pilihan (JSON array URI), `library::album_from_uris` menyusun reel-nya, dan
-  `saf_shelf` menyalin entri shelf itu ke `Reel.dir` supaya identitas reel sama dengan identitas
-  shelf (kalau tidak, tombol × tidak menemukan apa pun untuk dihapus).
-- Fallback nama untuk URI: `file_stem`/`file_name` dari `Path` menghasilkan
-  `primary%3AMusic%2F…` dan `document`. `album_from_uris` mengganti *hanya* fallback itu dengan
-  segmen URI yang sudah di-percent-decode; tag asli selalu menang.
-
-Verifikasi di emulator `af36` (API 36, x86_64): pilih 2 file → `1 album · 2 tracks` / CONTINUOUS,
-track 1 berbunyi (posisi maju, VU −6 dB, TP −21.1), transisi ke track 2 mulus, lalu `END OF REEL`.
-`SRC 44.1 → 48 kHz` aktif seperti yang diprediksi, jadi lampu BIT PERFECT memang mati di Android —
-itu AAudio/AudioFlinger, bukan bug engine.
-
-Catatan yang jujur untuk rilis: emulator melaporkan `late callback` (worst ~78 ms) dan `lost 0.06 s`
-lewat SRC. Belum jelas itu HAL emulator (swiftshader, tanpa hardware audio) atau latensi
-`content://` yang lewat FUSE. Ukur di device nyata sebelum menyimpulkan apa pun soal latency.
-
-**Utang: shelf tidak selamat dari force-close.** `tauri-plugin-dialog` membuka picker dengan
-`Intent.ACTION_GET_CONTENT`, yang grant bacanya hanya seumur task; setelah proses mati URI-nya
-ditolak. Karena itu `load_prefs` mengosongkan shelf di Android (sebelum opener membersihkan
-exception, ini bahkan mematikan proses). Arah perbaikannya sudah diputuskan dan **bukan** menyalin
-file atau retry diam-diam: bikin helper JNI kecil sendiri (Kotlin/Java atau langsung JNI) yang
-membuka `Intent.ACTION_OPEN_DOCUMENT` (dan `ACTION_OPEN_DOCUMENT_TREE` untuk "Add album folder"),
-lalu memanggil `ContentResolver.takePersistableUriPermission(uri,
-FLAG_GRANT_READ_URI_PERMISSION)`. Grant persistable itu yang membuat shelf awet setelah force-close
-dan reboot, sekaligus jalan untuk picking folder — sesuatu yang plugin dialog sekarang tidak bisa.
-
-Jebakan yang sudah teratasi saat build:
-
-- `bundle.android.minSdkVersion = 26` di `tauri.conf.json` **dan** `minSdk = 26` di
-  `gen/android/app/build.gradle.kts`. Default 24 bikin linker cari `libaaudio.so` yang baru ada
-  sejak API 26 (`ld.lld: unable to find library -laaudio`).
-- Cargo target harus di ext4 (`CARGO_TARGET_DIR=$HOME/.cache/audioflow-target`); kalau tidak,
-  build script mati `Text file busy` di repo exFAT.
-- Tauri/cargo-mobile men-symlink `.so` ke `jniLibs` — exFAT tidak bisa symlink. Pakai wrapper `ln`
-  lokal yang fallback ke `cp` (`/tmp/opencode/bin/ln`, PATH-nya didahulukan saat build).
-- Gradle butuh **JDK**, bukan JRE. Mesin ini cuma punya OpenJDK 25 JRE (tanpa `javac`); Temurin
-  JDK 21 di-install ke `~/.local/jdk/jdk-21.0.13.1+2` dan `JAVA_HOME`-nya ditulis ke
-  `~/.config/environment.d/50-android-ndk.conf`.
-
-Hasil: `cargo tauri android build --debug -t aarch64` sukses menghasilkan
-`gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk` (195 MB) dan
-`app-universal-debug.aab` (53 MB). Ini build/debug dan belum dijalankan di device/emulator.
-Desktop tetap hijau: fmt, 69 test engine, test app, dan release build.
-
-Perubahan Android ini **tidak** masuk `v0.1.0-final` yang sudah published; itu rilis 0.1.0.
-
 ## Rilis
 
-**Roadmap versi (2 Des 2026):** `0.1.0` = player lossless desktop, **closed** — jangan diubah lagi.
-`0.2.0` = porting Android murni, tanpa fitur baru. `0.3.0` = kumpulan fitur tambahan (lihat tabel
-usulan audit). Jangan campur ketiganya dalam satu commit/rilis.
+**Roadmap versi:** `0.1.0` = player lossless desktop, **closed** — jangan diubah lagi.
+`0.3.0` = kumpulan fitur tambahan (lihat tabel usulan audit). Jangan campur keduanya dalam satu
+commit/rilis.
 
 **0.1.0 Final = satu-satunya tag & release: `v0.1.0-final`**, di-publish 1 Des 2026 dari commit
 `5105ef3` setelah CI hijau tanpa job macOS. Isinya 10 asset yang di-upload manual — `.deb`, `.rpm`,

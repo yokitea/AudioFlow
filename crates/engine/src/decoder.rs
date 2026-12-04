@@ -96,10 +96,9 @@ fn bit_depth_from(fmt: Option<SampleFormat>, bits: Option<u32>) -> BitDepth {
 
 /// A platform reader dressed as a symphonia `MediaSource`.
 ///
-/// The engine's opener returns `Read + Seek` (a file on desktop, a detached file descriptor on
-/// Android). Symphonia additionally wants to know whether the source is seekable and how long it
-/// is; both are answered once, at open time, so the probe and the WAV/AIFF readers can use the
-/// length instead of guessing from the first packet.
+/// The engine's opener returns `Read + Seek`. Symphonia additionally wants to know whether the
+/// source is seekable and how long it is; both are answered once, at open time, so the probe and
+/// the WAV/AIFF readers can use the length instead of guessing from the first packet.
 struct OpenedSource {
     inner: Box<dyn crate::source::ReadSeek>,
     len: Option<u64>,
@@ -208,8 +207,6 @@ impl FileStream {
     }
 
     fn open_parts(path: &Path) -> Result<FileStream> {
-        // A path on desktop, a content:// URI on Android; either way the platform opener hands
-        // back something seekable, which is what symphonia and `rewind` both need.
         let file = OpenedSource::new(&path.to_string_lossy())?;
         let mss = MediaSourceStream::new(Box::new(file), Default::default());
 

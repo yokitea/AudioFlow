@@ -63,12 +63,12 @@ impl MeterCells {
         // `from_fn` rather than `[const; N]`: an atomic in a named constant is clippy's
         // `declare_interior_mutable_const` (each array element would share the const's identity),
         // and constructing each cell keeps the intent obvious.
-        let z = || AtomicU32::new(0);
+        let floor = || AtomicU32::new((-144.0f32).to_bits());
         MeterCells {
-            vu: std::array::from_fn(|_| z()),
-            ppm: std::array::from_fn(|_| z()),
-            peak: std::array::from_fn(|_| z()),
-            tpeak: std::array::from_fn(|_| z()),
+            vu: std::array::from_fn(|_| floor()),
+            ppm: std::array::from_fn(|_| floor()),
+            peak: std::array::from_fn(|_| floor()),
+            tpeak: std::array::from_fn(|_| floor()),
             red: AtomicU32::new(0),
             caught: AtomicU64::new(0),
             over: AtomicBool::new(false),
@@ -288,10 +288,11 @@ impl MeterBank {
                 MeterCells::set(&self.cells.peak[c], self.peak[c]);
                 MeterCells::set(&self.cells.tpeak[c], self.tp[c]);
             } else {
-                self.cells.vu[c].store(0.0f32.to_bits(), Ordering::Relaxed);
-                self.cells.ppm[c].store(0.0f32.to_bits(), Ordering::Relaxed);
-                self.cells.peak[c].store(0.0f32.to_bits(), Ordering::Relaxed);
-                self.cells.tpeak[c].store(0.0f32.to_bits(), Ordering::Relaxed);
+                let floor = (-144.0f32).to_bits();
+                self.cells.vu[c].store(floor, Ordering::Relaxed);
+                self.cells.ppm[c].store(floor, Ordering::Relaxed);
+                self.cells.peak[c].store(floor, Ordering::Relaxed);
+                self.cells.tpeak[c].store(floor, Ordering::Relaxed);
             }
         }
         self.cells
@@ -383,5 +384,20 @@ mod tests {
             m.process(&fill(1024, 2, 0.0), 1024, 1024.0 / 44100.0, 0.0, 0);
         }
         assert!(!m.cells.snapshot().over, "over should time out");
+    }
+
+    #[test]
+    fn mono_bank_keeps_unused_right_channel_at_floor() {
+        let mut m = MeterBank::new(1, 48000);
+        for _ in 0..200 {
+            m.process(&fill(1024, 1, 0.5), 1024, 1024.0 / 48000.0, 0.0, 0);
+        }
+        let s = m.cells.snapshot();
+        assert!(s.vu_l > -20.0, "vu_l {}", s.vu_l);
+        assert_eq!(s.vu_r, -144.0);
+        assert_eq!(s.ppm_r, -144.0);
+        assert_eq!(s.peak_r, -144.0);
+        assert_eq!(s.true_peak_r, -144.0);
+        assert_eq!(s.block_peak_r, -144.0);
     }
 }

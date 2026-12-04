@@ -8,8 +8,6 @@ description = "AudioFlow: retro tape deck with bit-transparent gapless playback 
 [lib]
 name = "audioflow_app"
 path = "src/lib.rs"
-# Tauri Android links a staticlib; cdylib/rlib keep regular Rust consumers happy.
-crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -24,9 +22,3 @@ env_logger = "0.11"
 # only the sync primitives: the dialog plugin answers on its own thread and the command awaits it
 tokio = { version = "1", features = ["sync"] }
 audioflow-engine = { path = "../engine", version = "0.1.0" }
-
-# Android only: resolving a content:// URI means asking ContentResolver for a ParcelFileDescriptor,
-# which is a JNI call. Nothing in the desktop build touches these.
-[target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
-ndk-context = "0.1"

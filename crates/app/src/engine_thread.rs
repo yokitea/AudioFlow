@@ -20,9 +20,7 @@ use std::thread::JoinHandle;
 use tauri::Emitter;
 
 use audioflow_engine::device::DeviceInfo;
-#[cfg(not(target_os = "android"))]
-use audioflow_engine::library::album;
-use audioflow_engine::library::Reel;
+use audioflow_engine::library::{album, Reel};
 use audioflow_engine::model::{DeckState, EngineConfig, Meters, TrackInfo, TIME_BUCKETS};
 use audioflow_engine::Player;
 
@@ -265,7 +263,10 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
             *reels = r;
             Resp::Ok
         }
-        Req::ListDevices => Resp::Devices(p.devices().to_vec(), p.device_id().to_string()),
+        Req::ListDevices => {
+            p.rescan_devices();
+            Resp::Devices(p.devices().to_vec(), p.device_id().to_string())
+        }
         Req::SetDevice(id) => match p.set_device(&id) {
             Ok(()) => Resp::Ok,
             Err(e) => fail(e),
@@ -318,7 +319,10 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
             Ok(()) => Resp::Ok,
             Err(e) => fail(e),
         },
-        Req::Snapshot => Resp::State(Box::new(p.deck_state()), Box::new(p.meters())),
+        Req::Snapshot => {
+            p.recover_if_faulted();
+            Resp::State(Box::new(p.deck_state()), Box::new(p.meters()))
+        }
         Req::Shutdown => {
             p.stop().ok();
             p.shutdown();
@@ -329,14 +333,10 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
 
 /// Read a shelf on a worker thread.
 ///
-/// Desktop: one folder at a time, delivering the reels it found before moving on — an album is a
-/// dozen file reads, so the first record is on screen in well under a second even if the shelf has
-/// ten and the drive is spinning up. There is no recursive walk anywhere in this app on purpose —
-/// see `library::album`.
-///
-/// Android: the shelf holds one opaque entry per picker selection (a JSON array of document URIs,
-/// see `pick_album_folders`). SAF has no folders to walk, so the selection *is* the album, and the
-/// scan resolves each URI through the platform opener installed in `run()`.
+/// One folder at a time, delivering the reels it found before moving on — an album is a dozen file
+/// reads, so the first record is on screen in well under a second even if the shelf has ten and
+/// the drive is spinning up. There is no recursive walk anywhere in this app on purpose — see
+/// `library::album`.
 fn start_shelf(app: tauri::AppHandle, tx: Sender<Packet>, dirs: Vec<String>) {
     std::thread::spawn(move || {
         // Clearing the shelf is a scan of zero folders: say so once, or the deck keeps showing the
@@ -352,14 +352,10 @@ fn start_shelf(app: tauri::AppHandle, tx: Sender<Packet>, dirs: Vec<String>) {
             );
             return;
         }
-        #[cfg(target_os = "android")]
-        saf_shelf(&app, &tx, &dirs);
-        #[cfg(not(target_os = "android"))]
         desktop_shelf(&app, &tx, &dirs);
     });
 }
 
-#[cfg(not(target_os = "android"))]
 fn desktop_shelf(app: &tauri::AppHandle, tx: &Sender<Packet>, dirs: &[String]) {
     let t0 = std::time::Instant::now();
     let mut all: Vec<Reel> = Vec::new();
@@ -402,120 +398,5 @@ fn desktop_shelf(app: &tauri::AppHandle, tx: &Sender<Packet>, dirs: &[String]) {
                 "reels": all,
             }),
         );
-    }
-}
-
-#[cfg(target_os = "android")]
-fn saf_shelf(app: &tauri::AppHandle, tx: &Sender<Packet>, roots: &[String]) {
-    use crate::album_folder::{self, Selection};
-    use audioflow_engine::library::PickedFile;
-    use std::collections::HashMap;
-    use tauri::Manager;
-
-    let t0 = std::time::Instant::now();
-    let Some(handle) = app
-        .try_state::<album_folder::AlbumFolder<tauri::Wry>>()
-        .map(|s| s.0.clone())
-    else {
-        let _ = app.emit(
-            "audioflow://scan",
-            serde_json::json!({
-                "state": "error",
-                "folder": "",
-                "error": "the folder picker is not available in this build",
-            }),
-        );
-        return;
-    };
-
-    // One walk per tree, however many albums were taken from it: a shelf holding five albums from
-    // the same folder must not list that folder five times. Each entry is walked at most once even
-    // though the recursion is repeated for the entries that follow it.
-    let mut trees: HashMap<String, Result<album_folder::PickedTree, String>> = HashMap::new();
-    let mut all: Vec<Reel> = Vec::new();
-
-    for root in roots {
-        let selection = Selection::parse(root);
-        let walked = trees
-            .entry(selection.tree.clone())
-            .or_insert_with(|| album_folder::list(&handle, &selection.tree));
-        let tree = match walked {
-            Ok(t) => t,
-            Err(e) => {
-                let _ = app.emit(
-                    "audioflow://scan",
-                    serde_json::json!({"state": "error", "folder": root, "error": e}),
-                );
-                continue;
-            }
-        };
-        if tree.truncated {
-            let _ = app.emit(
-                "audioflow://scan",
-                serde_json::json!({
-                    "state": "skipped",
-                    "folder": root,
-                    "note": "this folder holds more audio than the deck will read at once",
-                }),
-            );
-        }
-
-        // A bare tree entry asks for everything; an entry written by the picker asks for one album.
-        let albums: Vec<&album_folder::PickedAlbum> = match selection.album(tree) {
-            Some(album) => vec![album],
-            None => tree.albums.iter().collect(),
-        };
-        if albums.is_empty() {
-            let _ = app.emit(
-                "audioflow://scan",
-                serde_json::json!({
-                    "state": "skipped",
-                    "folder": root,
-                    "note": "no audio files in this folder",
-                }),
-            );
-            continue;
-        }
-
-        for album in albums {
-            let picked: Vec<PickedFile> = album
-                .files
-                .iter()
-                .map(|f| PickedFile {
-                    uri: f.uri.clone(),
-                    name: f.name.clone(),
-                })
-                .collect();
-            let Some(mut reel) =
-                audioflow_engine::library::album_from_picked(&picked, &album.label)
-            else {
-                let _ = app.emit(
-                    "audioflow://scan",
-                    serde_json::json!({
-                        "state": "skipped",
-                        "folder": root,
-                        "note": "none of the files in this folder could be decoded",
-                    }),
-                );
-                continue;
-            };
-            // The shelf entry is the reel's identity: the deck removes the entry that equals this
-            // and remembers the selection by it across a rescan.
-            reel.dir = root.clone();
-            all.push(reel);
-            let _ = tx.send(Packet {
-                req: Req::SetReels(all.clone()),
-                reply: None,
-            });
-            let _ = app.emit(
-                "audioflow://reels",
-                serde_json::json!({
-                    "albums": all.len(),
-                    "tracks": all.iter().map(|r| r.tracks.len()).sum::<usize>(),
-                    "seconds": t0.elapsed().as_secs_f64(),
-                    "reels": all,
-                }),
-            );
-        }
     }
 }

@@ -1,19 +1,4 @@
-//! Where the bytes come from.
-//!
-//! On a desktop that is a path and `std::fs::File`. On Android the listener picks a file through
-//! the Storage Access Framework, so the engine is handed a `content://` URI that only the document
-//! provider can resolve — and resolving it means a JNI call into `ContentResolver` plus a
-//! `ParcelFileDescriptor`.
-//!
-//! Rather than teach the decoder, the DSD reader, the tag reader and the scanner about two kinds of
-//! address, they all keep talking about an opaque `&str` and ask this module for a reader. The
-//! platform installs one opener at startup; the default reads a path, so tests and the desktop
-//! binary need no setup at all.
-//!
-//! The reader must be `Send` because the feeder thread owns it, and `Seek` because seeking is not
-//! an optimisation here: `FileStream::rewind` reopens the source, and CUE windows seek into the
-//! middle of a file. A provider that can only hand out a pipe (some cloud providers do) cannot be
-//! played gaplessly; that is a limitation worth naming rather than hiding.
+//! Where the bytes come from: opens a filesystem path as a `Read + Seek` stream.
 
 use std::io::{Read, Seek};
 use std::sync::OnceLock;
@@ -28,14 +13,12 @@ type Opener = fn(&str) -> std::io::Result<Box<dyn ReadSeek>>;
 
 static OPENER: OnceLock<Opener> = OnceLock::new();
 
-/// Install the platform opener. Only the first call wins: an app sets this once, before the engine
-/// thread exists, and a later caller must not be able to swap the source of truth under a running
-/// feeder.
+/// Install a custom opener before the feeder thread starts.
 pub fn set_opener(f: Opener) {
     let _ = OPENER.set(f);
 }
 
-/// Open an address. `path` is a filesystem path on desktop and a `content://` URI on Android.
+/// Open a file path through the configured opener (defaults to `std::fs::File::open`).
 pub fn open(path: &str) -> Result<Box<dyn ReadSeek>> {
     let opener = OPENER.get().copied().unwrap_or(read_file);
     opener(path).map_err(|e| EngineError::Io(format!("{path}: {e}")))

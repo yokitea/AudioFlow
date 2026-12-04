@@ -198,16 +198,48 @@ fn prefer_format(sf: SampleFormat) -> u8 {
 /// Fallback when no advertised range can carry the source rate: prefer the device's own default,
 /// but never plan a format `build_stream` cannot arm. Some Windows endpoints report a default
 /// config in a format outside the deck's set while still offering a usable one in their ranges.
+///
+/// Prefers a config whose channel count matches `source_channels`: falling back to a mono default
+/// on a stereo source makes the whole album play through one channel (and the meters show one side),
+/// which is worse than a rate or format compromise.
 fn usable_default_config(
     device: &cpal::Device,
     cfgs: &[SupportedStreamConfigRange],
+    source_channels: u16,
 ) -> Result<SupportedStreamConfig> {
+    let score = |c2: &SupportedStreamConfig| -> u16 {
+        let ch = if c2.channels() == source_channels {
+            0
+        } else {
+            100
+        };
+        ch + prefer_format(c2.sample_format()) as u16
+    };
     if let Ok(cfg) = device.default_output_config() {
         if is_supported_output_format(cfg.sample_format()) {
-            return Ok(cfg);
+            // The host's default is a strong hint, but not when it silently drops to mono for a
+            // stereo source and a stereo config exists in the same device's ranges.
+            let def = score(&cfg);
+            if def == 0 {
+                return Ok(cfg);
+            }
+            let mut best = (def, cfg);
+            for c in cfgs {
+                if !is_supported_output_format(c.sample_format()) {
+                    continue;
+                }
+                let Some(c2) = c.try_with_sample_rate(c.min_sample_rate()) else {
+                    continue;
+                };
+                let rank = score(&c2);
+                if rank < best.0 {
+                    best = (rank, c2);
+                }
+            }
+            return Ok(best.1);
         }
     }
-    let mut best: Option<(u8, SupportedStreamConfig)> = None;
+    let mut best: Option<(u16, SupportedStreamConfig)> = None;
     for c in cfgs {
         if !is_supported_output_format(c.sample_format()) {
             continue;
@@ -215,7 +247,7 @@ fn usable_default_config(
         let Some(c2) = c.try_with_sample_rate(c.min_sample_rate()) else {
             continue;
         };
-        let rank = prefer_format(c2.sample_format());
+        let rank = score(&c2);
         if best.as_ref().is_none_or(|(b, _)| rank < *b) {
             best = Some((rank, c2));
         }
@@ -233,6 +265,56 @@ pub struct Devices {
     pub default_id: Option<String>,
 }
 
+fn describe_device(d: &cpal::Device, host_name: &str, default_id: Option<&str>) -> DeviceInfo {
+    let id = d.id().map(|i| i.to_string()).unwrap_or_default();
+    let desc = d.description().ok();
+    let name = desc
+        .as_ref()
+        .map(|x| x.name().to_string())
+        .or_else(|| d.description().err().map(|_| "device".to_string()))
+        .unwrap_or_else(|| "device".to_string());
+    let manufacturer = desc
+        .as_ref()
+        .and_then(|x| x.manufacturer())
+        .unwrap_or("")
+        .to_string();
+    let mut rates = Vec::new();
+    let mut chans = Vec::new();
+    let mut fmts = Vec::new();
+    if let Ok(cfgs) = d.supported_output_configs() {
+        for c in cfgs {
+            let min = c.min_sample_rate();
+            let max = c.max_sample_rate();
+            for r in rates_in(min, max) {
+                rates.push(r);
+            }
+            chans.push(c.channels());
+            let f = fmt_name(c.sample_format());
+            if !fmts.contains(&f) {
+                fmts.push(f);
+            }
+        }
+    }
+    rates.sort_unstable();
+    rates.dedup();
+    chans.sort_unstable();
+    chans.dedup();
+    // Compare against *this* device's id before it moves into the struct. The first draft
+    // of this line looked back at `list.last()`, which both panicked on the very first
+    // device and marked the wrong entry as default for every device after it.
+    let is_default = default_id == Some(id.as_str());
+    DeviceInfo {
+        id,
+        name,
+        host: host_name.to_string(),
+        manufacturer,
+        rates,
+        channels: chans,
+        formats: fmts,
+        is_default,
+    }
+}
+
 impl Devices {
     /// Enumerate every output device visible to the default host.
     pub fn scan() -> Result<Devices> {
@@ -247,55 +329,17 @@ impl Devices {
             .and_then(|d| d.id().ok())
             .map(|i| i.to_string());
 
-        let mut list: Vec<DeviceInfo> = Vec::new();
-        for d in devices {
-            let id = d.id().map(|i| i.to_string()).unwrap_or_default();
-            let desc = d.description().ok();
-            let name = desc
-                .as_ref()
-                .map(|x| x.name().to_string())
-                .or_else(|| d.description().err().map(|_| "device".to_string()))
-                .unwrap_or_else(|| "device".to_string());
-            let manufacturer = desc
-                .as_ref()
-                .and_then(|x| x.manufacturer())
-                .unwrap_or("")
-                .to_string();
-            let mut rates = Vec::new();
-            let mut chans = Vec::new();
-            let mut fmts = Vec::new();
-            if let Ok(cfgs) = d.supported_output_configs() {
-                for c in cfgs {
-                    let min = c.min_sample_rate();
-                    let max = c.max_sample_rate();
-                    for r in rates_in(min, max) {
-                        rates.push(r);
-                    }
-                    chans.push(c.channels());
-                    let f = fmt_name(c.sample_format());
-                    if !fmts.contains(&f) {
-                        fmts.push(f);
-                    }
-                }
+        let mut list: Vec<DeviceInfo> = devices
+            .map(|d| describe_device(&d, &host_name, default_id.as_deref()))
+            .collect();
+        // If the host's default device is a virtual endpoint not returned by `output_devices()`,
+        // insert it so `is_default` is present and the player does not fall back to list[0].
+        if let Some(def) = default.as_ref() {
+            if !list.iter().any(|d| d.is_default) {
+                let mut info = describe_device(def, &host_name, default_id.as_deref());
+                info.is_default = true;
+                list.insert(0, info);
             }
-            rates.sort_unstable();
-            rates.dedup();
-            chans.sort_unstable();
-            chans.dedup();
-            // Compare against *this* device's id before it moves into the struct. The first draft
-            // of this line looked back at `list.last()`, which both panicked on the very first
-            // device and marked the wrong entry as default for every device after it.
-            let is_default = default_id.as_deref() == Some(id.as_str());
-            list.push(DeviceInfo {
-                id,
-                name,
-                host: host_name.clone(),
-                manufacturer,
-                rates,
-                channels: chans,
-                formats: fmts,
-                is_default,
-            });
         }
         Ok(Devices {
             host,
@@ -309,7 +353,7 @@ impl Devices {
     }
 
     pub fn device_by_id(&self, id: &str) -> Option<cpal::Device> {
-        if id.is_empty() {
+        if id.is_empty() || self.default_id.as_deref() == Some(id) {
             return self.default_device();
         }
         self.host
@@ -396,7 +440,7 @@ impl Devices {
         cands.sort_by_key(|(s, _, _)| *s);
         let chosen: SupportedStreamConfig = match cands.into_iter().next() {
             Some((_, c, _)) => c,
-            None => usable_default_config(&device, &cfgs)?,
+            None => usable_default_config(&device, &cfgs, source_channels)?,
         };
         let plan = make_plan(&device, id, desc_name, &chosen, source_rate, bits);
         Ok(plan)
@@ -483,7 +527,7 @@ impl Devices {
         }
         let chosen = match pick.or(any) {
             Some((_, c)) => c,
-            None => usable_default_config(&device, &ranges)?,
+            None => usable_default_config(&device, &ranges, source_channels)?,
         };
         let mut plan = make_plan(&device, id, desc_name, &chosen, source_rate, bits);
         plan.config.sample_rate = rate;

@@ -375,8 +375,7 @@
       var li = document.createElement('li');
       li.className = 'album' + (i === state.album ? ' sel' : '');
       // The column is ~130 px wide, so album names are cut short on purpose; the tooltip is where
-      // the rest of the name and the folder live. Android has no folder behind a pick — `dir` is
-      // the picker selection there — so a document URI would only add noise.
+      // the rest of the name and the folder live.
       var where = /^(\/|[A-Za-z]:\\|~)/.test(r.dir || '') ? r.dir : '';
       li.title = (r.album || 'untitled') + (where ? '\n' + where : '');
       var title = document.createElement('span');

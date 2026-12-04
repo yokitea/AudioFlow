@@ -3,7 +3,7 @@
 //! One session = one output stream + one feeder thread over one reel. Transport commands go over a
 //! channel so nothing on the audio path can ever be blocked by the UI thread.
 
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -29,6 +29,12 @@ pub struct Player {
     tx: Option<Sender<Cmd>>,
     feeder: Option<JoinHandle<()>>,
     stream: Option<cpal::Stream>,
+    /// Whether the device stream is started right now, so a duplicate PLAY does not call `play()`
+    /// on an already-running stream.
+    stream_running: bool,
+    /// Set by the stream's own error callback when the device reports something worse than an
+    /// xrun (e.g. device disconnected).
+    stream_fault: Arc<AtomicBool>,
     plan: Option<Plan>,
     /// The rate the output device's own clock reported after the stream was opened, 0 when unknown.
     /// Compared against the feed rate on the deck, because when these disagree the pitch is wrong
@@ -65,6 +71,8 @@ impl Player {
             tx: None,
             feeder: None,
             stream: None,
+            stream_running: false,
+            stream_fault: Arc::new(AtomicBool::new(false)),
             plan: None,
             device_clock: 0,
         }
@@ -141,6 +149,10 @@ impl Player {
             self.tx = Some(built.2.clone());
             self.feeder = Some(built.1);
             self.stream = Some(built.0);
+            // `build_for` leaves the stream started, so PLAY must not ask the device to start it
+            // again.
+            self.stream_running = true;
+            self.stream_fault.store(false, Ordering::Relaxed);
 
             let actual = self.devices.current_rate(&plan.device_id);
             self.device_clock = actual.unwrap_or(plan.rate);
@@ -259,7 +271,15 @@ impl Player {
         let cells = Arc::new(MeterCells::new());
         let mut bank = MeterBank::new(dch, plan.rate);
         bank.cells = cells.clone();
-        let stream = match build_stream(&self.devices, &self.device_id, plan, ring_rx, fs, bank) {
+        let stream = match build_stream(
+            &self.devices,
+            &self.device_id,
+            plan,
+            ring_rx,
+            fs,
+            bank,
+            self.stream_fault.clone(),
+        ) {
             Ok(st) => st,
             Err(e) => {
                 status.set_transport(Transport::Stopped);
@@ -271,6 +291,73 @@ impl Player {
         Ok((stream, handle, tx, status, cells))
     }
 
+    /// Rebuild the pipeline at `(track, frame)` when the underlying device stream has died.
+    fn rebuild_at(&mut self, track: usize, frame: u64) -> Result<()> {
+        let reel = self.reel.clone();
+        self.rescan_devices();
+        self.load_reel(&reel)?;
+        self.seek_track(track, frame)
+    }
+
+    /// Rebuild a stream that died behind our back (e.g. when an output device disconnects or the
+    /// system route changes during playback).
+    pub fn recover_if_faulted(&mut self) {
+        if !self.stream_fault.load(Ordering::Relaxed) {
+            return;
+        }
+        let playing = self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.transport() == Transport::Playing);
+        if !playing || self.reel.is_empty() {
+            return;
+        }
+        self.stream_fault.store(false, Ordering::Relaxed);
+        let (track, frame) = self.current_position();
+        if let Err(e) = self.rebuild_at(track, frame) {
+            log::warn!("could not rebuild stream after device route change: {e}; pausing");
+            let _ = self.pause();
+        }
+    }
+
+    /// Start the device stream, unless it is already started. When the stream has reported a
+    /// fault it is not running however it was left in our hands, so force a rebuild by returning
+    /// an error or restarting via the device.
+    fn start_stream(&mut self) -> Result<()> {
+        if self.stream_fault.load(Ordering::Relaxed) {
+            return Err(EngineError::Device("stream disconnected".into()));
+        }
+        if self.stream_running {
+            return Ok(());
+        }
+        let Some(s) = self.stream.as_ref() else {
+            return Ok(());
+        };
+        match s.play() {
+            Ok(()) => {
+                self.stream_fault.store(false, Ordering::Relaxed);
+                self.stream_running = true;
+                Ok(())
+            }
+            Err(e) => {
+                self.stream_running = false;
+                Err(EngineError::Device(format!("play: {e}")))
+            }
+        }
+    }
+
+    /// Pause the device stream when it is running. Pausing a paused stream is the same illegal
+    /// state transition as starting a started one, just one whose error nobody wants to see.
+    fn pause_stream(&mut self) {
+        if !self.stream_running {
+            return;
+        }
+        if let Some(s) = self.stream.as_ref() {
+            let _ = s.pause();
+        }
+        self.stream_running = false;
+    }
+
     pub fn play(&mut self) -> Result<()> {
         if self.status.is_none() {
             let reel = self.reel.clone();
@@ -279,6 +366,13 @@ impl Player {
             }
             self.load_reel(&reel)?;
         }
+        // PLAY at the end of the reel starts the album again; PLAY on a paused deck resumes where
+        // the tape stopped. Remembered before the transport moves, so a pipeline that has to be
+        // rebuilt comes back at the right spot.
+        let at_top = matches!(
+            self.status.as_ref().map(|s| s.transport()),
+            Some(Transport::Stopped) | Some(Transport::Eof) | None
+        );
         if let Some(st) = self.status.as_ref() {
             // The consumer may run before the feeder has seen the seek below, and at the end of the
             // tape the ring is already empty: without this, that first callback is counted as a
@@ -297,11 +391,26 @@ impl Player {
             }
             st.set_transport(Transport::Playing);
         }
-        if let Some(s) = self.stream.as_ref() {
-            s.play()
-                .map_err(|e| EngineError::Device(format!("play: {e}")))?;
+        match self.start_stream() {
+            Ok(()) => Ok(()),
+            Err(first) => {
+                // The stream can die behind our back when a device disconnects or the route changes,
+                // so rebuild the pipeline at the same spot on the tape and try once more before
+                // blaming the listener for a device error.
+                let (track, frame) = if at_top {
+                    (0, 0)
+                } else {
+                    self.current_position()
+                };
+                match self.rebuild_at(track, frame) {
+                    Ok(()) => Ok(()),
+                    Err(e) => {
+                        log::warn!("deck still will not play after rebuilding the pipeline: {e}");
+                        Err(first)
+                    }
+                }
+            }
         }
-        Ok(())
     }
 
     pub fn pause(&mut self) -> Result<()> {
@@ -311,9 +420,7 @@ impl Player {
                 self.send(Cmd::Pause).ok();
             }
         }
-        if let Some(s) = self.stream.as_ref() {
-            let _ = s.pause();
-        }
+        self.pause_stream();
         Ok(())
     }
 
@@ -323,9 +430,7 @@ impl Player {
             st.pos.store(0, Ordering::Relaxed);
             st.reset_meters();
         }
-        if let Some(s) = self.stream.as_ref() {
-            let _ = s.pause();
-        }
+        self.pause_stream();
         // No seek back to the top here. The device is paused, so nothing is consumed, and asking
         // the feeder to re-open track 0 made STOP cost a file open on the very same disc that
         // stalls for half a second — while a reload waiting to join that thread sat behind it.
@@ -348,10 +453,13 @@ impl Player {
         if let Some(st) = self.status.as_ref() {
             st.set_transport(Transport::Playing);
         }
-        if let Some(s) = self.stream.as_ref() {
-            let _ = s.play();
+        match self.start_stream() {
+            Ok(()) => Ok(()),
+            Err(first) => self.rebuild_at(track, frame).map_err(|e| {
+                log::warn!("deck still will not seek after rebuilding the pipeline: {e}");
+                first
+            }),
         }
-        Ok(())
     }
 
     /// Jump to an album-global output-frame position.
@@ -428,14 +536,8 @@ impl Player {
     }
 
     pub fn play_from(&mut self, track: usize, frame: u64) -> Result<()> {
-        self.seek_track(track, frame)?;
-        if let Some(st) = self.status.as_ref() {
-            st.set_transport(Transport::Playing);
-        }
-        if let Some(s) = self.stream.as_ref() {
-            let _ = s.play();
-        }
-        Ok(())
+        // The very same move `seek_track` makes: seek, transport to Playing, device started.
+        self.seek_track(track, frame)
     }
 
     /// Set the listening volume in dB. Attenuation only: 0 dB is the loudest the deck will play,
@@ -658,6 +760,7 @@ impl Player {
         // The stream must be dropped before joining: its callback holds the ring consumers, and the
         // feeder holds the producers.
         self.stream = None;
+        self.stream_running = false;
         if let Some(h) = self.feeder.take() {
             // Bounded wait. The feeder is normally out within a couple of milliseconds, but it can
             // be parked in a read on a disc that just took ten seconds to answer, and this call
@@ -706,6 +809,7 @@ fn build_stream(
     consumers: rtrb::Consumer<f32>,
     status: Arc<FeedStatus>,
     bank: MeterBank,
+    fault: Arc<AtomicBool>,
 ) -> Result<cpal::Stream> {
     let device = devices
         .device_by_id(device_id)
@@ -724,6 +828,7 @@ fn build_stream(
                 bank,
                 status.clone(),
                 ch,
+                fault.clone(),
             )
         };
     }
@@ -753,6 +858,7 @@ fn arm<T>(
     mut bank: MeterBank,
     st: Arc<FeedStatus>,
     ch: usize,
+    fault: Arc<AtomicBool>,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample + FromSample<f32>,
@@ -765,6 +871,11 @@ where
         callback(data, ch, &mut cons, &mut cb_state, &mut bank, &cb_st);
     };
     let err = move |e: cpal::Error| {
+        // An xrun is a late buffer, not a dead stream. Anything else means the device stream is
+        // gone and the player must stop believing it is running.
+        if e.kind() != cpal::ErrorKind::Xrun {
+            fault.store(true, Ordering::Relaxed);
+        }
         log::error!("output stream error: {e}");
     };
     let stream = device

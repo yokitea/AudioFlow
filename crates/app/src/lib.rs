@@ -9,21 +9,15 @@
 //! a few hundred milliseconds — long enough to freeze window drawing. The engine thread does the
 //! work; these handlers only marshal JSON across the boundary.
 
-//! Shared shell for the desktop binary and the Android/iOS library entry point.
+//! Desktop shell for AudioFlow.
 //!
-//! The desktop `main.rs` is a thin wrapper around `run()`; mobile builds link this crate as a
-//! library and call the same `run()` from `#[tauri::mobile_entry_point]`.
+//! The desktop `main.rs` is a thin wrapper around `run()`.
 
-#[cfg(target_os = "android")]
-mod album_folder;
 mod engine_thread;
-#[cfg(target_os = "android")]
-mod saf;
 
 use engine_thread::{EngineHandle, EngineProxy, Req, Resp};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-#[cfg(desktop)]
 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, State};
 
@@ -134,31 +128,7 @@ async fn save_prefs(app: AppHandle, prefs: Prefs) -> Result<(), String> {
 async fn load_prefs(app: AppHandle) -> Option<Prefs> {
     let p = prefs_path(&app).ok()?;
     let body = std::fs::read_to_string(p).ok()?;
-    // Mutable only on Android, where the shelf is filtered against live SAF grants below.
-    #[allow(unused_mut)]
-    let mut prefs: Prefs = serde_json::from_str(&body).ok()?;
-    // Android grants are persistable, but a listener can revoke one from Settings, and a provider
-    // can disappear when its app is uninstalled. Ask the system which grants still exist and drop
-    // the rest: an album whose access is gone must not sit on the shelf looking playable. Entries
-    // written by older builds (file URIs from ACTION_GET_CONTENT) have no grant at all and are
-    // dropped by the same test.
-    #[cfg(target_os = "android")]
-    {
-        let handle = app
-            .state::<album_folder::AlbumFolder<tauri::Wry>>()
-            .0
-            .clone();
-        let shelf = std::mem::take(&mut prefs.shelf);
-        prefs.shelf = tauri::async_runtime::spawn_blocking(move || {
-            shelf
-                .into_iter()
-                .filter(|entry| album_folder::still_granted(&handle, entry))
-                .collect::<Vec<_>>()
-        })
-        .await
-        .unwrap_or_default();
-    }
-    Some(prefs)
+    serde_json::from_str(&body).ok()
 }
 
 /// The folder to read on launch, if the environment says so.
@@ -183,46 +153,23 @@ async fn default_library() -> Option<String> {
 /// instead of a bundle. A command cannot fail that quietly: the error reaches the deck's toast.
 #[tauri::command]
 async fn pick_album_folders(app: AppHandle) -> Result<Vec<String>, String> {
-    // Android: ACTION_OPEN_DOCUMENT_TREE through the Kotlin plugin, which takes a persistable read
-    // grant and walks the tree. The shelf entry keeps the tree *and* the folder inside it, because
-    // one pick can hold several albums and removing one of them must not remove its siblings.
-    //
-    // The call blocks until the picker closes: the intent result is delivered on the Android main
-    // thread, so this waits from a blocking worker rather than from the async runtime.
-    #[cfg(target_os = "android")]
-    {
-        let handle = app
-            .state::<album_folder::AlbumFolder<tauri::Wry>>()
-            .0
-            .clone();
-        return tauri::async_runtime::spawn_blocking(move || album_folder::pick(&handle))
-            .await
-            .map_err(|e| format!("picker thread: {e}"))?;
-    }
-
-    #[cfg(desktop)]
-    {
-        use tauri_plugin_dialog::{DialogExt, FilePath};
-        let (tx, rx) = tokio::sync::oneshot::channel::<Vec<String>>();
-        app.dialog()
-            .file()
-            .set_title("Choose album folders")
-            .pick_folders(move |paths: Option<Vec<FilePath>>| {
-                let v = paths
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(|p| match p {
-                        FilePath::Path(p) => p.to_string_lossy().into_owned(),
-                        FilePath::Url(u) => u.to_string(),
-                    })
-                    .collect();
-                let _ = tx.send(v);
-            });
-        rx.await.map_err(|e| format!("picker closed: {e}"))
-    }
-
-    #[cfg(not(any(desktop, target_os = "android")))]
-    Err("picking albums is not implemented on this platform".into())
+    use tauri_plugin_dialog::{DialogExt, FilePath};
+    let (tx, rx) = tokio::sync::oneshot::channel::<Vec<String>>();
+    app.dialog()
+        .file()
+        .set_title("Choose album folders")
+        .pick_folders(move |paths: Option<Vec<FilePath>>| {
+            let v = paths
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| match p {
+                    FilePath::Path(p) => p.to_string_lossy().into_owned(),
+                    FilePath::Url(u) => u.to_string(),
+                })
+                .collect();
+            let _ = tx.send(v);
+        });
+    rx.await.map_err(|e| format!("picker closed: {e}"))
 }
 
 #[tauri::command]
@@ -317,50 +264,29 @@ async fn snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
     }
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("warn,audioflow=info,audioflow_engine=info"),
     )
     .init();
 
-    // Android has no filesystem path for a picked file, only a document URI. Install the opener
-    // before the engine thread exists, so the scanner and the decoder both resolve content://
-    // through the same ContentResolver call.
-    #[cfg(target_os = "android")]
-    audioflow_engine::source::set_opener(|uri| saf::open(uri));
-
-    // `mut` is only needed on desktop, where the native menu is attached below.
-    #[allow(unused_mut)]
-    let mut builder = tauri::Builder::default();
     // One top-level menu and no File/Edit/View/Window/Help: the deck has no text editing,
-    // no documents and no windows to manage, so those menus only get in the way. Mobile has no
-    // menu bar at all, so this whole block is desktop-only.
-    #[cfg(desktop)]
-    {
-        builder = builder.menu(|app| {
-            let about = PredefinedMenuItem::about(app, Some("About AudioFlow"), None)?;
-            let hide = PredefinedMenuItem::hide(app, None)?;
-            let hide_others = PredefinedMenuItem::hide_others(app, None)?;
-            let show_all = PredefinedMenuItem::show_all(app, None)?;
-            let sep = PredefinedMenuItem::separator(app)?;
-            let quit = PredefinedMenuItem::quit(app, None)?;
-            let app_menu = Submenu::with_items(
-                app,
-                "AudioFlow",
-                true,
-                &[&about, &hide, &hide_others, &show_all, &sep, &quit],
-            )?;
-            Menu::with_items(app, &[&app_menu])
-        });
-    }
-    // The Kotlin folder picker (ACTION_OPEN_DOCUMENT_TREE + persistable grant) is registered before
-    // any command can ask for one. On desktop the plugin body is empty, but it is only added on
-    // Android: the class it loads does not exist anywhere else.
-    #[cfg(target_os = "android")]
-    {
-        builder = builder.plugin(album_folder::plugin());
-    }
+    // no documents and no windows to manage, so those menus only get in the way.
+    let builder = tauri::Builder::default().menu(|app| {
+        let about = PredefinedMenuItem::about(app, Some("About AudioFlow"), None)?;
+        let hide = PredefinedMenuItem::hide(app, None)?;
+        let hide_others = PredefinedMenuItem::hide_others(app, None)?;
+        let show_all = PredefinedMenuItem::show_all(app, None)?;
+        let sep = PredefinedMenuItem::separator(app)?;
+        let quit = PredefinedMenuItem::quit(app, None)?;
+        let app_menu = Submenu::with_items(
+            app,
+            "AudioFlow",
+            true,
+            &[&about, &hide, &hide_others, &show_all, &sep, &quit],
+        )?;
+        Menu::with_items(app, &[&app_menu])
+    });
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {

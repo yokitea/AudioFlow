@@ -78,6 +78,8 @@
     vuAlign: -18,
     volumeDb: 0,     // engine-side gain, attenuation only; 0 dB is unity
     autoRev: false,  // at end of reel, continue with the next album on the shelf
+    platform: '',    // from app_info: 'macos', 'linux', 'windows'
+    exclusive: false, // macOS hog mode is really held (engine reads the device back)
     prevDevice: '',  // device to return to when exclusive mode is switched off
     busy: false
   };
@@ -342,6 +344,13 @@
     state.snapshot = s;
     var d = s.deck, m = s.meters;
     state.transport = d.transport;
+    // Hog mode only exists while a stream does. Before any reel is loaded the button is a
+    // preference, so a stopped deck must not turn it back off; once a reel is held, the engine's
+    // answer is the truth (a busy device refuses and this goes back to false).
+    if (state.loadedDir && !!d.exclusive !== state.exclusive) {
+      state.exclusive = !!d.exclusive;
+      paintExcl();
+    }
     state.elapsed = d.track_elapsed_secs || 0;
     state.total = d.duration_secs || 0;
     state.guard = m.gain_reduction_db || 0;
@@ -682,7 +691,8 @@
       lookahead_ms: parseFloat(els.limLook.value || '3'),
       release_ms: parseFloat(els.limRel.value || '120'),
       vu_reference_db: parseFloat(els.vuRef.value || '-18'),
-      buffer_ms: parseInt(els.bufMs.value || '250', 10)
+      buffer_ms: parseInt(els.bufMs.value || '250', 10),
+      exclusive: !!state.exclusive
     };
   }
 
@@ -860,11 +870,16 @@
     paintExcl();
   }
 
-  // Exclusive mode is not a second audio path: it simply opens the hardware PCM (hw:) instead of
-  // the mixer-backed default. ALSA's hw device talks to the card directly, so nothing else can mix
-  // into it and the stream runs at the file's rate. The toggle is honest about what it did: it is
-  // lit only while the engine really holds an hw: device.
+  // Exclusive mode is not a second audio path. On Linux it opens the hardware PCM (hw:) instead
+  // of the mixer-backed default, because ALSA's hw device talks to the card directly. On macOS
+  // there is only one device id: exclusivity is CoreAudio hog mode, a property the engine sets on
+  // that device, so the button asks the engine and the engine reads the device back.
   function isExclusive(id) { return /:hw:/.test(id || ''); }
+
+  function exclOn() {
+    if (state.platform === 'macos') return !!state.exclusive;
+    return isExclusive(state.currentDevice);
+  }
 
   /// The hw: device on the same card as `id`, so switching does not silently change DACs.
   function hwCounterpart(id) {
@@ -880,7 +895,7 @@
   }
 
   function paintExcl() {
-    var on = isExclusive(state.currentDevice);
+    var on = exclOn();
     els.btnExcl.classList.toggle('on', on);
     els.btnExcl.setAttribute('aria-pressed', String(on));
   }
@@ -896,6 +911,23 @@
 
   els.btnExcl.addEventListener('click', function () {
     if (DEMO) { toast('exclusive mode needs the engine'); return; }
+    if (state.platform === 'macos') {
+      var want = !state.exclusive;
+      var c = cfgFromForm();
+      c.exclusive = want;
+      call('set_config', { cfg: c }).then(function () {
+        state.exclusive = want;
+        paintExcl();
+        savePrefs();
+        toast(want ? 'exclusive access on' : 'exclusive access off');
+      }).catch(function (e) {
+        // The engine tried, was refused (usually another player holding the device), resumed
+        // without it, and said why. The button keeps reading the device, not the wish.
+        toast(String(e), true);
+        paintExcl();
+      });
+      return;
+    }
     if (isExclusive(state.currentDevice)) {
       var back = state.prevDevice ||
         (state.devices.filter(function (d) { return d.is_default; })[0] || {}).id ||
@@ -1232,6 +1264,8 @@
     paintGuardPreset();
     els.vuRef.value = c.vu_reference_db;
     els.bufMs.value = c.buffer_ms;
+    state.exclusive = !!c.exclusive;
+    paintExcl();
   }
 
   function boot() {
@@ -1263,6 +1297,8 @@
         });
       }).catch(function () { prefsLoaded = true; });
       call('app_info').then(function (i) {
+        state.platform = i.platform || '';
+        paintExcl();
         infoHome = 'v' + i.version + ' · ' + i.platform + ' · ' + i.profile;
         els.scanInfo.textContent = infoHome;
       }).catch(function () { });

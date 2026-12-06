@@ -94,6 +94,40 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > - Exclusive: CoreAudio **hog mode** (belum ada).
 > - Workaround `WEBKIT_DISABLE_DMABUF_RENDERER` hanya untuk Linux (DMA-BUF itu jalur GTK); jangan
 >   dipasang di macOS.
+>
+> **Update 6 Des 2026 (macOS, v0.1.1)**: dua celah macOS dari daftar di atas sudah dikerjakan dan
+> diverifikasi di Hackintosh Intel:
+>
+> - **Media keys / Now Playing**: `crates/app/src/now_playing.rs` (macOS saja) mendaftarkan handler
+>   `MPRemoteCommandCenter` untuk play, pause, toggle, stop, next, previous, dan
+>   changePlaybackPosition, lalu mempublikasikan title/artist/album/duration/elapsed/rate lewat
+>   `MPNowPlayingInfoCenter`. Diverifikasi lewat widget Now Playing bawaan sistem (Control Center):
+>   play/pause/next sampai ke engine, dan metadata yang dibaca balik lewat `MediaRemote` cocok dengan
+>   deck. Media key `NSEvent` **sintetis** tidak dirutekan oleh macOS 15, jadi jalur HID-nya sendiri
+>   belum diuji; sisi handler-nya sudah.
+> - **EXCL = CoreAudio hog mode**: `crates/engine/src/coreaudio.rs` memegang
+>   `kAudioDevicePropertyHogMode` di device terpilih (dicocokkan lewat UID, bukan nama) dan
+>   melepasnya setelah stream di-drop. `EngineConfig.exclusive` menyimpan pilihan,
+>   `DeckState.exclusive` melaporkan yang benar-benar dipegang, dan tombol EXCL di macOS mengubah
+>   mode itu alih-alih mengganti ke device id `hw:` (jalur ALSA tidak berubah). On/off saat playing
+>   dua-duanya jalan, dan tombol hanya menyala kalau hog benar-benar dipegang.
+> - **Period device**: CoreAudio menghargai `BufferSize::Fixed(DEVICE_PERIOD_FRAMES)` - dibaca
+>   balik 1024 frame di Built-in Output. Readback-nya di-log (`device period: N frames`) karena
+>   device display-audio (RTD) ternyata menjepitnya ke 512; log sekarang jujur, bukan mengulang
+>   angka yang diminta.
+>
+> Dua jebakan baru dicatat di bagian "Jebakan yang sudah pernah menggigit": `device_by_id` tidak
+> boleh mengikuti default yang berpindah, dan token `addTargetWithHandler:` harus tetap hidup.
+>
+> Catatan verifikasi library: test `album_feeds_the_ring_with_exact_gapless_accounting`
+> mengasumsikan album satu rate. Di album campuran 192k/44.1k ia gagal (output resampler 1128 frame
+> lebih banyak dari jumlah frame sumber); pada album homogen (2 track 192k) ketiga test FLAC hijau.
+> Itu batasan test lama, bukan regresi macOS.
+>
+> Artefak: `AudioFlow_0.1.1_x64.dmg` dan `AudioFlow_0.1.1_aarch64.dmg` dibangun lokal dari working
+> tree ini (arm64 cross-compile dari Intel), keduanya `hdiutil verify` VALID, ada di `dist/`. DMG
+> x64 di-mount dan app-nya dijalankan dari image: jendela 1180×820 muncul. arm64 tidak bisa diuji
+> di Intel.
 
 ## Konsep AF
 
@@ -171,9 +205,12 @@ crates/engine/          mesin audio, tanpa UI, bisa dites tanpa device (feature 
   pipeline.rs           feeder thread: decode → proses → ring; FeedStatus (counter, fakta)
   player.rs             pemilik stream cpal, transport, config, device switch
   device.rs             enumerasi cpal + pemilihan device/rate
+  coreaudio.rs          macOS saja: hog mode (EXCL) + readback period device
 crates/app/             shell Tauri 2
   main.rs               semua #[tauri::command] + Prefs (audioflow.json)
   engine_thread.rs      satu thread memiliki Player; Req/Resp lewat channel
+  mpris.rs              Linux saja: media keys / Now Playing lewat MPRIS (D-Bus)
+  now_playing.rs        macOS saja: media keys / Now Playing lewat MPRemoteCommandCenter
 ui/                     front end plain JS, TANPA build step
   index.html            layout deck
   style.css             walnut, dial, tombol
@@ -504,6 +541,16 @@ screencapture -x -R0,25,1180,820 /tmp/shot.png
   di-arm dibuang, F64/I64 di-arm lewat `FromSample<f32>`, dan f32→f64 eksak jadi BIT PERFECT tidak
   berubah. `plan_pinned` juga tidak lagi mengambil range pertama secara buta. Dijaga test
   `f64_is_a_real_endpoint_but_loses_to_f32` dan `f64_endpoint_keeps_the_bit_perfect_reading`.
+- **Default device pindah saat hog mode diambil (macOS).** `Devices::device_by_id` dulu mengembalikan
+  `default_output_device()` kalau id yang diminta sama dengan default yang tercatat saat scan. Begitu
+  hog mode diambil di device default, macOS melempar default output ke device lain, jadi `load_reel`
+  membuka DAC yang berbeda dari yang di-hog - dan plan 96 kHz ditolak device display-audio yang cuma
+  punya 32/44,1/48 kHz. Sekarang id selalu di-resolve ke device-nya sendiri; fallback ke default hanya
+  kalau id kosong atau tidak ketemu.
+- **Token `addTargetWithHandler:` harus hidup terus (macOS).** Command center tidak me-retain target
+  yang dikembalikan. Kalau `Retained<AnyObject>` itu di-drop, block handler ikut mati dan tombol media
+  tidak pernah memanggil engine - gejalanya Now Playing info tampil normal tapi play/pause diam saja.
+  Di `now_playing.rs` token sengaja di-`mem::forget` karena registrasinya memang seumur proses.
 
 ## Yang masih terbuka
 

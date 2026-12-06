@@ -27,3 +27,18 @@ audioflow-engine = { path = "../engine", version = "0.1.1" }
 # MPRIS (media keys, panel widgets) speaks D-Bus, which only exists on Linux here; see mpris.rs.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
+
+# Media keys and the Now Playing widget on macOS; see now_playing.rs.
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSDictionary", "NSObject", "NSString", "NSValue"] }
+objc2-media-player = { version = "0.3", default-features = false, features = [
+  "std",
+  "MPMediaItem",
+  "MPNowPlayingInfoCenter",
+  "MPRemoteCommand",
+  "MPRemoteCommandCenter",
+  "MPRemoteCommandEvent",
+  "block2",
+] }

@@ -36,6 +36,10 @@ pub struct Player {
     /// xrun (e.g. device disconnected).
     stream_fault: Arc<AtomicBool>,
     plan: Option<Plan>,
+    /// Exclusive (hog) access held for the current stream on macOS. Dropped after the stream so
+    /// the device is only given back once our AudioUnit is gone.
+    #[cfg(target_os = "macos")]
+    hog: Option<crate::coreaudio::Hog>,
     /// The rate the output device's own clock reported after the stream was opened, 0 when unknown.
     /// Compared against the feed rate on the deck, because when these disagree the pitch is wrong
     /// no matter how clean everything upstream is.
@@ -74,6 +78,8 @@ impl Player {
             stream_running: false,
             stream_fault: Arc::new(AtomicBool::new(false)),
             plan: None,
+            #[cfg(target_os = "macos")]
+            hog: None,
             device_clock: 0,
         }
     }
@@ -144,11 +150,15 @@ impl Player {
                 }
             };
             self.plan = Some(plan.clone());
-            self.status = Some(built.3.clone());
-            self.cells = Some(built.4.clone());
-            self.tx = Some(built.2.clone());
-            self.feeder = Some(built.1);
-            self.stream = Some(built.0);
+            self.status = Some(built.status.clone());
+            self.cells = Some(built.cells.clone());
+            self.tx = Some(built.tx.clone());
+            self.feeder = Some(built.feeder);
+            self.stream = Some(built.stream);
+            #[cfg(target_os = "macos")]
+            {
+                self.hog = built.hog;
+            }
             // `build_for` leaves the stream started, so PLAY must not ask the device to start it
             // again.
             self.stream_running = true;
@@ -238,6 +248,16 @@ impl Player {
             }
         }
 
+        // Exclusive access is taken before the stream is opened: once cpal builds the AudioUnit
+        // it has already negotiated the device, and a hog request afterwards races with whatever
+        // else is playing. Doing it here also keeps the error path free of threads to clean up.
+        #[cfg(target_os = "macos")]
+        let hog = if self.config.exclusive {
+            Some(crate::coreaudio::Hog::acquire(&plan.device_id).map_err(EngineError::Device)?)
+        } else {
+            None
+        };
+
         // The ring has to hold the whole read-ahead, not just one device buffer. Hand-over and
         // file IO live on the same feeder thread: a 600 ms read stops hand-over for 600 ms, and a
         // 250 ms ring runs dry in the middle of it — the twelve seconds decoded into RAM sat in
@@ -288,7 +308,21 @@ impl Player {
                 return Err(e);
             }
         };
-        Ok((stream, handle, tx, status, cells))
+        // `BufferSize::Fixed` is a request; read back what CoreAudio actually runs so the log can
+        // be trusted instead of repeating the number we asked for.
+        #[cfg(target_os = "macos")]
+        if let Some(n) = crate::coreaudio::buffer_frames(&plan.device_id) {
+            log::info!("{} device period: {} frames", plan.device_name, n);
+        }
+        Ok(PipelineParts {
+            stream,
+            feeder: handle,
+            tx,
+            status,
+            cells,
+            #[cfg(target_os = "macos")]
+            hog,
+        })
     }
 
     /// Rebuild the pipeline at `(track, frame)` when the underlying device stream has died.
@@ -562,17 +596,38 @@ impl Player {
         // attenuation-only rule at every door, not just the one the UI happens to use.
         let cfg = cfg.sanitize();
         let buffer_changed = cfg.buffer_ms != self.config.buffer_ms;
+        // `exclusive` is a device mode only macOS implements; elsewhere it is inert, so it must
+        // not cost a stream rebuild.
+        #[cfg(target_os = "macos")]
+        let exclusive_changed = cfg.exclusive != self.config.exclusive;
+        #[cfg(not(target_os = "macos"))]
+        let exclusive_changed = false;
         self.config = cfg;
         if let Some(st) = self.status.as_ref() {
             st.set_volume_db(cfg.volume_db);
         }
         self.send(Cmd::Config(cfg)).ok();
-        if buffer_changed {
+        if buffer_changed || exclusive_changed {
             let (track, frame) = self.current_position();
             let reel = self.reel.clone();
             if !reel.is_empty() {
-                self.load_reel(&reel)?;
-                self.seek_track(track, frame)?;
+                if let Err(e) = self
+                    .load_reel(&reel)
+                    .and_then(|_| self.seek_track(track, frame))
+                {
+                    // A device held by another player refuses hog mode. Losing playback over a
+                    // button that is only supposed to change how the device is opened would be
+                    // worse than the button not lighting: come back without it and still tell
+                    // the UI what happened.
+                    #[cfg(target_os = "macos")]
+                    if exclusive_changed && self.hog.is_none() {
+                        log::warn!("exclusive access refused ({e}); resuming without it");
+                        self.config.exclusive = false;
+                        self.load_reel(&reel)?;
+                        self.seek_track(track, frame)?;
+                    }
+                    return Err(e);
+                }
             }
         }
         Ok(())
@@ -612,12 +667,19 @@ impl Player {
     /// Everything the deck needs to draw one frame.
     pub fn deck_state(&self) -> DeckState {
         let duration_secs = self.reel.iter().map(|t| t.duration_secs).sum();
+        // What the device layer actually holds, not what the listener asked for: a busy device
+        // refuses hog mode and the button must not claim otherwise.
+        #[cfg(target_os = "macos")]
+        let exclusive = self.hog.is_some();
+        #[cfg(not(target_os = "macos"))]
+        let exclusive = false;
         let Some(st) = self.status.as_ref() else {
             return DeckState {
                 transport: Transport::Stopped,
                 duration_secs,
                 device_rate: self.plan.as_ref().map(|p| p.rate).unwrap_or(44100),
                 device_clock_hz: self.device_clock,
+                exclusive,
                 ..Default::default()
             };
         };
@@ -656,6 +718,7 @@ impl Player {
             pipeline: facts,
             underrun_frames: st.underrun_frames.load(Ordering::Relaxed),
             device_clock_hz: self.device_clock,
+            exclusive,
             ring_fill_frames: st.ring_fill_frames.load(Ordering::Relaxed),
             cb_late: st.cb_late.load(Ordering::Relaxed),
             cb_late_max_us: st.cb_late_max_us.load(Ordering::Relaxed),
@@ -757,6 +820,12 @@ impl Player {
         // feeder holds the producers.
         self.stream = None;
         self.stream_running = false;
+        // Exclusive access goes back after the AudioUnit is gone, never before: another process
+        // must not start using the device while our stream is still open.
+        #[cfg(target_os = "macos")]
+        {
+            self.hog = None;
+        }
         if let Some(h) = self.feeder.take() {
             // Bounded wait. The feeder is normally out within a couple of milliseconds, but it can
             // be parked in a read on a disc that just took ten seconds to answer, and this call
@@ -788,13 +857,16 @@ impl Drop for Player {
 
 /// Everything one output plan owns: the hardware stream, the thread feeding it, the command pipe,
 /// the shared status and the meter cells the needles read.
-type PipelineParts = (
-    cpal::Stream,
-    std::thread::JoinHandle<()>,
-    Sender<Cmd>,
-    Arc<FeedStatus>,
-    Arc<MeterCells>,
-);
+struct PipelineParts {
+    stream: cpal::Stream,
+    feeder: std::thread::JoinHandle<()>,
+    tx: Sender<Cmd>,
+    status: Arc<FeedStatus>,
+    cells: Arc<MeterCells>,
+    /// Exclusive access held for this stream, on macOS only.
+    #[cfg(target_os = "macos")]
+    hog: Option<crate::coreaudio::Hog>,
+}
 
 /// Build the cpal output stream. The callback owns the ring consumers and the meter bank, so the
 /// needles are driven by exactly what the DAC is handed.

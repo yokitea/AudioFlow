@@ -361,20 +361,18 @@ impl Devices {
     }
 
     pub fn device_by_id(&self, id: &str) -> Option<cpal::Device> {
-        if id.is_empty() || self.default_id.as_deref() == Some(id) {
+        if id.is_empty() {
             return self.default_device();
         }
+        // Resolve the id against the device list, never against "whatever is default now". The
+        // default output can move while the deck runs (taking hog mode on it makes macOS reroute
+        // the system default elsewhere), and following it would silently open a different DAC
+        // than the one the plan, the hog request and the UI all name.
         self.host
             .output_devices()
             .ok()
-            .map(|it| {
-                it.filter_map(|d| d.id().ok().map(|i| (i.to_string(), d)))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .find(|(did, _)| did == id)
-            .map(|(_, d)| d)
+            .and_then(|mut it| it.find(|d| d.id().map(|i| i.to_string()).as_deref() == Ok(id)))
+            .or_else(|| self.default_device())
     }
 
     /// Pick the configuration that plays `source_rate`/`source_channels` with as little

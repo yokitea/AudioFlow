@@ -285,8 +285,12 @@ version = "0.1.1"
 dependencies = [
  "audioflow-engine",
  "base64 0.22.1",
+ "block2",
  "env_logger",
  "log",
+ "objc2",
+ "objc2-foundation",
+ "objc2-media-player",
  "serde",
  "serde_json",
  "tauri",
@@ -301,9 +305,12 @@ name = "audioflow-engine"
 version = "0.1.1"
 dependencies = [
  "cpal",
+ "env_logger",
  "lofty",
  "log",
  "md5",
+ "objc2-core-audio",
+ "objc2-core-foundation",
  "parking_lot",
  "rtrb",
  "serde",
@@ -2747,6 +2754,18 @@ dependencies = [
  "bitflags 2.13.2",
  "objc2",
  "objc2-core-foundation",
+]
+
+[[package]]
+name = "objc2-media-player"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85f2a98483f6e76313cb85a5a185eaa3cda86a177b13a8852d56cbd0085bf635"
+dependencies = [
+ "bitflags 2.13.2",
+ "block2",
+ "objc2",
+ "objc2-foundation",
 ]
 
 [[package]]

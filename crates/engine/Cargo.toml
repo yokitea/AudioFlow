@@ -19,9 +19,16 @@ thiserror = { workspace = true }
 parking_lot = { workspace = true }
 log = { workspace = true }
 
+# macOS exclusive access (hog mode) and device-period readback talk to the CoreAudio HAL
+# directly: cpal wraps the AudioUnit and exposes neither.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString"] }
+
 [features]
 default = ["output"]
 output = ["dep:cpal"]
 
 [dev-dependencies]
 md5 = "0.7"
+env_logger = "0.11"

@@ -224,6 +224,10 @@ pub struct DeckState {
     pub device_clock_hz: Hertz,
     /// Ring depth at the last callback, in device frames.
     pub ring_fill_frames: u32,
+    /// Exclusive (hog) access to the output device is actually held. The deck lights EXCL from
+    /// this reading, not from what the listener asked for: a busy device refuses the request.
+    #[serde(default)]
+    pub exclusive: bool,
     /// Callbacks that arrived late against their own period: the OS stopped scheduling the audio
     /// thread. Distinct from `underrun_frames`, which counts silence the stream itself wrote.
     pub cb_late: u32,
@@ -312,6 +316,9 @@ pub struct EngineConfig {
     pub vu_reference_db: f32,
     /// Target ring-buffer depth in milliseconds before the producer is throttled.
     pub buffer_ms: u32,
+    /// Take exclusive (hog) access to the output device. macOS only: the ALSA equivalent is
+    /// choosing a `hw:` device, and WASAPI exclusive is not implemented.
+    pub exclusive: bool,
 }
 
 impl Default for EngineConfig {
@@ -325,6 +332,7 @@ impl Default for EngineConfig {
             release_ms: 120.0,
             vu_reference_db: 0.0,
             buffer_ms: 250,
+            exclusive: false,
         }
     }
 }

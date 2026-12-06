@@ -50,6 +50,7 @@ pub enum Req {
 }
 
 /// One answer to [`Req::NowPlaying`], in the shapes MPRIS wants.
+#[derive(Clone)]
 pub struct NowPlaying {
     pub album: String,
     pub artist: String,
@@ -61,7 +62,10 @@ pub struct NowPlaying {
     pub src_rate: u32,
     pub playing: bool,
     pub paused: bool,
+    /// Read by the Linux MPRIS widget; the macOS Now Playing module does not use them.
+    #[allow(dead_code)]
     pub has_next: bool,
+    #[allow(dead_code)]
     pub has_prev: bool,
 }
 
@@ -371,8 +375,7 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>, loaded: &mut Option<u
                         .sum()
                 })
                 .unwrap_or(0);
-            let position_secs =
-                d.album_position_frames.saturating_sub(base) as f64 / dev as f64;
+            let position_secs = d.album_position_frames.saturating_sub(base) as f64 / dev as f64;
             Resp::NowPlaying(NowPlaying {
                 album: r.map(|r| r.album.clone()).unwrap_or_default(),
                 artist,

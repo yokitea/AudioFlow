@@ -12,6 +12,7 @@ use audioflow_engine::model::EngineConfig;
 use audioflow_engine::Player;
 
 fn main() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let mut args = std::env::args().skip(1);
     let path = args.next().unwrap_or_else(|| {
         eprintln!("usage: play <audio file | album folder> [seconds]");
@@ -71,6 +72,9 @@ fn main() {
     }
     p.set_config(EngineConfig {
         buffer_ms: 120,
+        // Headless check of the exclusive path: AUDIOFLOW_EXCL=1 takes hog mode on the output
+        // device, logs the device period actually running, and releases it on exit.
+        exclusive: std::env::var_os("AUDIOFLOW_EXCL").is_some(),
         ..Default::default()
     })
     .ok();

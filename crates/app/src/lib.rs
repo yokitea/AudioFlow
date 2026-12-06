@@ -16,6 +16,8 @@
 mod engine_thread;
 #[cfg(target_os = "linux")]
 mod mpris;
+#[cfg(target_os = "macos")]
+mod now_playing;
 
 use engine_thread::{EngineHandle, EngineProxy, Req, Resp};
 use serde::{Deserialize, Serialize};
@@ -342,6 +344,9 @@ pub fn run() {
             // means the deck is driven by the mouse.
             #[cfg(target_os = "linux")]
             mpris::spawn(app.handle().clone(), proxy);
+            // Media keys and the system Now Playing widget on macOS.
+            #[cfg(target_os = "macos")]
+            now_playing::spawn(app.handle().clone(), proxy);
             log::info!(
                 "AudioFlow {} — engine thread up",
                 app.package_info().version

@@ -148,9 +148,15 @@ impl NowPlaying {
             Value::from((self.length_secs * 1e6) as i64),
         );
         m.insert("xesam:title".into(), Value::from(self.title.clone()));
-        m.insert("xesam:artist".into(), Value::from(vec![self.artist.clone()]));
+        m.insert(
+            "xesam:artist".into(),
+            Value::from(vec![self.artist.clone()]),
+        );
         m.insert("xesam:album".into(), Value::from(self.album.clone()));
-        m.insert("xesam:trackNumber".into(), Value::from(self.track as i32 + 1));
+        m.insert(
+            "xesam:trackNumber".into(),
+            Value::from(self.track as i32 + 1),
+        );
         m
     }
 
@@ -335,7 +341,8 @@ impl Player {
 
     fn play_pause(&self) {
         let playing = self.read().playing;
-        self.proxy.notify(if playing { Req::Pause } else { Req::Play });
+        self.proxy
+            .notify(if playing { Req::Pause } else { Req::Play });
     }
 
     fn stop(&self) {

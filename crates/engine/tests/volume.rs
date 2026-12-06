@@ -238,7 +238,10 @@ fn a_hand_edited_config_is_sanitised() {
     };
     let c = raw.sanitize();
     assert_eq!(c.trim_db, 0.0, "NaN trim falls back to the default");
-    assert_eq!(c.volume_db, 0.0, "a boost is refused at the config door too");
+    assert_eq!(
+        c.volume_db, 0.0,
+        "a boost is refused at the config door too"
+    );
     assert_eq!(c.ceiling_dbtp, 0.0, "a ceiling above full scale is clamped");
     assert_eq!(c.lookahead_ms, 0.5);
     assert_eq!(c.release_ms, 1.0);

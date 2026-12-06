@@ -91,7 +91,11 @@ fn accepted(path: &Path) -> bool {
 fn is_image(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
-        .map(|e| ["jpg", "jpeg", "png", "webp", "gif", "bmp"].iter().any(|a| e.eq_ignore_ascii_case(a)))
+        .map(|e| {
+            ["jpg", "jpeg", "png", "webp", "gif", "bmp"]
+                .iter()
+                .any(|a| e.eq_ignore_ascii_case(a))
+        })
         .unwrap_or(false)
 }
 
@@ -913,7 +917,9 @@ pub fn cover(dir: &Path) -> Option<(String, Vec<u8>)> {
         (named, std::cmp::Reverse(size))
     });
     for p in images {
-        let Ok(data) = std::fs::read(&p) else { continue };
+        let Ok(data) = std::fs::read(&p) else {
+            continue;
+        };
         if data.is_empty() {
             continue;
         }
@@ -934,7 +940,8 @@ pub fn cover(dir: &Path) -> Option<(String, Vec<u8>)> {
     None
 }
 
-fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<()> {    files.sort();
+fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<()> {
+    files.sort();
     let mut ts: Vec<TrackInfo> = Vec::with_capacity(files.len());
     for (i, f) in files.iter().enumerate() {
         match inspect(f, i as u32) {
@@ -1063,7 +1070,8 @@ mod cover_tests {
     /// A named cover wins over an unrelated, larger picture (a booklet scan).
     #[test]
     fn cover_prefers_a_named_cover() {
-        let dir = std::env::temp_dir().join(format!("audioflow-cover-named-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("audioflow-cover-named-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("booklet.png"), vec![0u8; 4096]).unwrap();

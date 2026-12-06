@@ -219,3 +219,31 @@ fn the_knob_only_attenuates() {
     };
     assert!(unity.is_passive());
 }
+
+/// A preference file is just JSON on disk: every numeric field can arrive as NaN, a boost, a
+/// ceiling above full scale, or zero where a duration belongs. `sanitize` is the door that turns
+/// those into values the engine can actually honour.
+#[test]
+fn a_hand_edited_config_is_sanitised() {
+    use audioflow_engine::model::{BUFFER_MIN_MS, CEILING_MIN_DBTP, TRIM_MAX_DB};
+    let raw = EngineConfig {
+        trim_db: f32::NAN,
+        volume_db: 6.0,
+        ceiling_dbtp: 3.0,
+        lookahead_ms: 0.0,
+        release_ms: -5.0,
+        vu_reference_db: f32::INFINITY,
+        buffer_ms: 0,
+        ..Default::default()
+    };
+    let c = raw.sanitize();
+    assert_eq!(c.trim_db, 0.0, "NaN trim falls back to the default");
+    assert_eq!(c.volume_db, 0.0, "a boost is refused at the config door too");
+    assert_eq!(c.ceiling_dbtp, 0.0, "a ceiling above full scale is clamped");
+    assert_eq!(c.lookahead_ms, 0.5);
+    assert_eq!(c.release_ms, 1.0);
+    assert_eq!(c.vu_reference_db, 0.0, "an infinite reference falls back");
+    assert_eq!(c.buffer_ms, BUFFER_MIN_MS);
+    assert!(c.ceiling_dbtp >= CEILING_MIN_DBTP);
+    assert!(c.trim_db <= TRIM_MAX_DB);
+}

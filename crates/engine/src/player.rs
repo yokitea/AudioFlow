@@ -214,7 +214,7 @@ impl Player {
             f.source_rate = src_rate;
             f.device_rate = plan.rate;
             f.source_bits = reel[0].bit_depth;
-            f.dsd = reel[0].dsd_rate != 0;
+            f.dsd = reel[0].is_dsd();
             f.channel_adapted = plan.channels != src_channels;
             f.gain_applied = self.config.trim_db.abs() > 1e-6;
             f.volume_applied = self.config.volume_db.abs() > 1e-6;
@@ -560,8 +560,7 @@ impl Player {
     pub fn set_config(&mut self, cfg: EngineConfig) -> Result<()> {
         // A hand-edited preference file must not turn the knob into a boost: the engine enforces the
         // attenuation-only rule at every door, not just the one the UI happens to use.
-        let mut cfg = cfg;
-        cfg.volume_db = volume_db_clamped(cfg.volume_db);
+        let cfg = cfg.sanitize();
         let buffer_changed = cfg.buffer_ms != self.config.buffer_ms;
         self.config = cfg;
         if let Some(st) = self.status.as_ref() {
@@ -617,7 +616,7 @@ impl Player {
             return DeckState {
                 transport: Transport::Stopped,
                 duration_secs,
-                reel_rate: self.plan.as_ref().map(|p| p.rate).unwrap_or(44100),
+                device_rate: self.plan.as_ref().map(|p| p.rate).unwrap_or(44100),
                 device_clock_hz: self.device_clock,
                 ..Default::default()
             };
@@ -639,14 +638,13 @@ impl Player {
         let track_total_src = self.reel.get(track).map(|t| t.duration_frames).unwrap_or(0);
 
         let facts = self.live_facts(st);
-        let limiter_engaged = facts.limiter_engaged;
 
         DeckState {
             transport: st.transport(),
             track_index: track,
             album_position_frames: pos,
             track_position_frames: track_frame,
-            reel_rate: dev,
+            device_rate: dev,
             channels: st.channels.load(Ordering::Relaxed) as u16,
             album_frames_total: album_total,
             track_frames_total: pipeline::frames_at(track_total_src, src, dev),
@@ -656,8 +654,6 @@ impl Player {
             lookahead_frames: st.lookahead_frames(),
             latency_frames: st.latency_frames.load(Ordering::Relaxed) as u64,
             pipeline: facts,
-            gain_reduction_db: f32::from_bits(st.limiter_red_db.load(Ordering::Relaxed)),
-            limiter_engaged,
             underrun_frames: st.underrun_frames.load(Ordering::Relaxed),
             device_clock_hz: self.device_clock,
             ring_fill_frames: st.ring_fill_frames.load(Ordering::Relaxed),

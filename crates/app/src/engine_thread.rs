@@ -43,8 +43,26 @@ pub enum Req {
     SetConfig(EngineConfig),
     /// Listening volume in dB, attenuation only.
     SetVolume(f32),
+    /// What the desktop (MPRIS) needs to describe the deck: names, position, capabilities.
+    NowPlaying,
     Snapshot,
     Shutdown,
+}
+
+/// One answer to [`Req::NowPlaying`], in the shapes MPRIS wants.
+pub struct NowPlaying {
+    pub album: String,
+    pub artist: String,
+    pub title: String,
+    pub track: usize,
+    pub length_secs: f64,
+    pub position_secs: f64,
+    /// Source sample rate: MPRIS Position is in time, and the engine seeks in source frames.
+    pub src_rate: u32,
+    pub playing: bool,
+    pub paused: bool,
+    pub has_next: bool,
+    pub has_prev: bool,
 }
 
 pub enum Resp {
@@ -53,6 +71,7 @@ pub enum Resp {
     /// instead of guessing from "is_default" (which is the OS default, not this app's choice).
     Devices(Vec<DeviceInfo>, String),
     State(Box<DeckState>, Box<Meters>),
+    NowPlaying(NowPlaying),
     Err(String),
 }
 
@@ -157,6 +176,9 @@ fn engine_main(app: tauri::AppHandle, rx: Receiver<Packet>) {
     };
     let mut reels: Vec<Reel> = Vec::new();
     let mut reported = Stalls::default();
+    // Which reel the deck actually holds. The UI may have another album selected, but MPRIS has to
+    // describe what is playing, not what is highlighted in the shelf.
+    let mut loaded: Option<usize> = None;
 
     while let Ok(pkt) = rx.recv() {
         // Shutdown is checked before dispatch so the answer can still be delivered to whoever asked
@@ -168,7 +190,7 @@ fn engine_main(app: tauri::AppHandle, rx: Receiver<Packet>) {
         if matches!(pkt.req, Req::Load(_)) {
             reported.reset();
         }
-        let resp = handle(pkt.req, &mut player, &mut reels);
+        let resp = handle(pkt.req, &mut player, &mut reels, &mut loaded);
         if let Resp::State(state, _) = &resp {
             reported.report(state);
         }
@@ -251,7 +273,7 @@ impl Stalls {
     }
 }
 
-fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
+fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>, loaded: &mut Option<usize>) -> Resp {
     let fail = |e: audioflow_engine::EngineError| Resp::Err(e.to_string());
     match req {
         Req::SetReels(r) => {
@@ -259,6 +281,7 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
             // start an album that no longer appears anywhere in the window.
             if r.is_empty() {
                 p.unload();
+                *loaded = None;
             }
             *reels = r;
             Resp::Ok
@@ -282,6 +305,7 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
             if let Err(e) = p.load_reel(&tracks) {
                 return fail(e);
             }
+            *loaded = Some(i);
             match p.play() {
                 Ok(()) => Resp::Ok,
                 Err(e) => fail(e),
@@ -319,6 +343,50 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>) -> Resp {
             Ok(()) => Resp::Ok,
             Err(e) => fail(e),
         },
+        Req::NowPlaying => {
+            let d = p.deck_state();
+            let r = loaded.and_then(|i| reels.get(i));
+            let t = r.and_then(|r| r.tracks.get(d.track_index));
+            let artist = t
+                .map(|t| t.artist.clone())
+                .filter(|a| !a.is_empty())
+                .or_else(|| r.map(|r| r.artist.clone()))
+                .unwrap_or_default();
+            // Track-local position, not `track_elapsed_secs`: the engine records a seek target as
+            // the new start of the track, so that counter restarts at 0 after every seek, which is
+            // right for "time since you jumped" and wrong for a media widget's progress bar.
+            let dev = d.device_rate.max(1);
+            let base: u64 = r
+                .map(|r| {
+                    r.tracks
+                        .iter()
+                        .take(d.track_index)
+                        .map(|t| {
+                            audioflow_engine::pipeline::frames_at(
+                                t.duration_frames,
+                                t.sample_rate.max(1),
+                                dev,
+                            )
+                        })
+                        .sum()
+                })
+                .unwrap_or(0);
+            let position_secs =
+                d.album_position_frames.saturating_sub(base) as f64 / dev as f64;
+            Resp::NowPlaying(NowPlaying {
+                album: r.map(|r| r.album.clone()).unwrap_or_default(),
+                artist,
+                title: t.map(|t| t.title.clone()).unwrap_or_default(),
+                track: d.track_index,
+                length_secs: t.map(|t| t.duration_secs).unwrap_or(0.0),
+                position_secs,
+                src_rate: d.pipeline.source_rate,
+                playing: matches!(d.transport, audioflow_engine::model::Transport::Playing),
+                paused: matches!(d.transport, audioflow_engine::model::Transport::Paused),
+                has_next: loaded.map(|i| i + 1 < reels.len()).unwrap_or(false),
+                has_prev: loaded.map(|i| i > 0).unwrap_or(false),
+            })
+        }
         Req::Snapshot => {
             p.recover_if_faulted();
             Resp::State(Box::new(p.deck_state()), Box::new(p.meters()))

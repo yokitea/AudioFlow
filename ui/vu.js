@@ -87,7 +87,10 @@
   };
 
   VuMeter.prototype.tick = function (dt) {
-    var tau = 0.040;
+    // Short on purpose: the engine already applies real VU ballistics (20 ms rise, 300 ms
+    // fall). A long display filter here added ~40 ms of lag on every transient on top of it,
+    // which read as the needle arriving after the sound. This only removes the 30 Hz steps.
+    var tau = 0.010;
     var k = 1 - Math.exp(-dt / tau);
     var d = this.target - this.shown;
     if (Math.abs(d) < 0.004) this.shown = this.target;

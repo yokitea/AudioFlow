@@ -435,7 +435,12 @@ pub fn run(mut f: Feeder) {
                     status.rewarm.store(true, Ordering::Relaxed);
                     decoded = target;
                     status.pos.store(target, Ordering::Relaxed);
-                    status.starts.lock().record(track, target);
+                    // Record the track's real start, never the seek target: `starts` is what
+                    // `audible_track` (track identity, NEXT/PREV) and the track-local position
+                    // subtract, so storing the target there made every later seek relative to the
+                    // previous jump. When the track was never opened this fills in its start from
+                    // the reel geometry, which is what makes a seek to a later track show up.
+                    status.starts.lock().record(track, base);
                     fails = 0;
                     refresh_facts(&status, &f.config, resampler.is_some(), &limiter);
                     // The transport is the player's to move, not the feeder's. Setting it here meant

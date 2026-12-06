@@ -32,16 +32,18 @@
     stDecode: $('stDecode'), stSrc: $('stSrc'), stTrim: $('stTrim'), stGuard: $('stGuard'),
     stFold: $('stFold'), stOut: $('stOut'), pathTail: $('pathTail'),
     kPlay: $('kPlay'), kPause: $('kPause'), kStop: $('kStop'), kNext: $('kNext'), kPrev: $('kPrev'),
-    kRew: $('kRew'), kFwd: $('kFwd'),
+    kRew: $('kRew'), kRev: $('kRev'),
     rack: $('rack'), btnShelf: $('btnShelf'), btnShelfClose: $('btnShelfClose'),
     albumList: $('albumList'), trackList: $('trackList'), contFlag: $('contFlag'),
+    coverTitle: $('coverTitle'), coverArtist: $('coverArtist'), coverArt: $('coverArt'),
     scanInfo: $('scanInfo'), btnOpen: $('btnOpen'), btnApply: $('btnApply'),
     btnClear: $('btnClear'), reelEnd: $('reelEnd'), reelEndName: $('reelEndName'),
     btnReplay: $('btnReplay'), btnEndClear: $('btnEndClear'), dropzone: $('dropzone'),
-    deviceSel: $('deviceSel'),
+    deviceSel: $('deviceSel'), btnExcl: $('btnExcl'),
     trim: $('trim'), trimVal: $('trimVal'),
     gainKnob: $('gainKnob'), gainDial: $('gainDial'), gainVal: $('gainVal'),
-    limOn: $('limOn'), limCeil: $('limCeil'), limLook: $('limLook'), limRel: $('limRel'),
+    guardPreset: $('guardPreset'), guardFields: $('guardFields'),
+    limCeil: $('limCeil'), limLook: $('limLook'), limRel: $('limRel'),
     vuRef: $('vuRef'), bufMs: $('bufMs'),
     toast: $('toast')
   };
@@ -75,6 +77,8 @@
     guard: 0,
     vuAlign: -18,
     volumeDb: 0,     // engine-side gain, attenuation only; 0 dB is unity
+    autoRev: false,  // at end of reel, continue with the next album on the shelf
+    prevDevice: '',  // device to return to when exclusive mode is switched off
     busy: false
   };
 
@@ -189,6 +193,10 @@
     if (state.transport !== state.prevTransport) {
       state.prevTransport = state.transport;
       state.eofAlbum = state.transport === 'Eof' ? state.album : -1;
+      // Auto-reverse: the reel ran out with another album lined up behind it, so the next one
+      // takes over instead of stopping. It happens only on the transition, so turning the switch
+      // on while the deck already sits at the end does not start anything by itself.
+      if (state.transport === 'Eof' && state.autoRev) autoReverse();
     }
     var ended = !DEMO && state.transport === 'Eof' && state.reels.length > 0 &&
       state.album === state.eofAlbum;
@@ -206,7 +214,7 @@
       // LIMIT and BIT PERFECT are mutually exclusive: once the guard catches a peak, the samples
       // reaching the DAC are no longer the ones from the file. `m.over` can latch on a hot moment
       // before gain reduction starts, so it counts as "guard lit" for the same reason.
-      var guardLit = !!d.limiter_engaged || !!m.over;
+      var guardLit = !!f.limiter_engaged || !!m.over;
       paintPath(d, m, f);
       els.lampPower.classList.toggle('on', state.transport !== 'Stopped');
       // DSD reaching the DAC is the result of filtering, so the transparency lamp stays off even
@@ -237,8 +245,8 @@
         els.srcRate.textContent = f.source_rate
           ? (f.dsd ? '2.8 MHz bits' : f.source_rate + ' Hz')
           : '—';
-        els.devRate.textContent = (f.device_rate || d.reel_rate) + ' Hz · ' + d.channels + 'ch';
-        els.latency.textContent = d.latency_frames ? Math.round((d.latency_frames / Math.max(1, d.reel_rate)) * 1000) + ' ms' : '—';
+        els.devRate.textContent = f.device_rate + ' Hz · ' + d.channels + 'ch';
+        els.latency.textContent = d.latency_frames ? Math.round((d.latency_frames / Math.max(1, d.device_rate)) * 1000) + ' ms' : '—';
       }
     }
   }
@@ -258,7 +266,7 @@
   // the claim being demonstrated rather than asserted.
   function paintPath(d, m, f) {
     var active = state.transport !== 'Stopped';
-    var guardLit = !!d.limiter_engaged || !!m.over;
+    var guardLit = !!f.limiter_engaged || !!m.over;
     els.stDecode.classList.toggle('act', active);
     els.stDecode.classList.toggle('cold', active);
     els.stSrc.classList.toggle('act', active && !!f.resampled);
@@ -362,7 +370,9 @@
     if (!HAS_BRIDGE || DEMO) return;
     var tick = function () {
       call('snapshot').then(applySnapshot).catch(function () { /* engine busy; next tick */ });
-      setTimeout(tick, 33);
+      // 60 Hz: the meters are read from atomics, so a poll costs a mutex and a JSON reply. At
+      // 30 Hz the needle visibly trailed transients by the time it was drawn.
+      setTimeout(tick, 16);
     };
     tick();
   }
@@ -430,6 +440,41 @@
       empty.style.color = '#6b6157';
       els.albumList.appendChild(empty);
     }
+    paintCover();
+  }
+
+  /// The sleeve carries the loaded album's cover when the files have one, and the album's name and
+  /// artist when they do not. Real artwork replaces the placeholder entirely.
+  function paintCover() {
+    var r = state.reels[state.album];
+    els.coverTitle.textContent = r ? (r.album || 'untitled') : 'no reel loaded';
+    var by = r ? [r.artist, r.year].filter(Boolean).join(' · ') : '';
+    els.coverArtist.textContent = by;
+    loadCover(r ? r.dir : '');
+  }
+
+  // One request at a time: covers are big, and clicking through the shelf quickly must not let an
+  // older album's picture land on the new selection.
+  var coverSeq = 0;
+  function showCover(url) {
+    var sleeve = els.coverArt.parentElement;
+    if (url) {
+      els.coverArt.src = url;
+      sleeve.classList.add('has-art');
+    } else {
+      sleeve.classList.remove('has-art');
+      els.coverArt.removeAttribute('src');
+    }
+  }
+  function loadCover(dir) {
+    var seq = ++coverSeq;
+    if (!dir || DEMO) { showCover(null); return; }
+    call('cover_art', { dir: dir }).then(function (url) {
+      if (seq !== coverSeq) return;
+      showCover(url || null);
+    }).catch(function () {
+      if (seq === coverSeq) showCover(null);
+    });
   }
 
   function setShelfOpen(open) {
@@ -535,6 +580,14 @@
     call('transport', { which: which }).catch(function (e) { toast(String(e), true); });
   }
 
+  /// Tape-deck auto-reverse: the next album on the shelf takes over when this reel ends.
+  function autoReverse() {
+    if (state.album < 0 || state.album + 1 >= state.reels.length) return;
+    selectAlbum(state.album + 1);
+    playTrack(0);
+    transport('play');
+  }
+
   /// PLAY starts whatever the deck shows. Two cases need a load first: nothing was ever loaded
   /// ("empty reel" otherwise), and the engine still holds an album that has since been replaced on
   /// the shelf — after the end of a reel, picking another album must not replay the old one.
@@ -553,6 +606,12 @@
   els.kStop.addEventListener('click', function () { transport('stop'); });
   els.kNext.addEventListener('click', function () { transport('next'); });
   els.kPrev.addEventListener('click', function () { transport('prev'); });
+  els.kRev.addEventListener('click', function () {
+    state.autoRev = !state.autoRev;
+    els.kRev.classList.toggle('on', state.autoRev);
+    els.kRev.setAttribute('aria-pressed', String(state.autoRev));
+    toast(state.autoRev ? 'auto-reverse on: the next album follows this reel' : 'auto-reverse off');
+  });
 
   els.kRew.addEventListener('click', function () {
     if (DEMO) { demo.pos = 0; return; }
@@ -563,24 +622,6 @@
     } else {
       transport('prev');
     }
-  });
-
-  els.kFwd.addEventListener('click', function () {
-    if (DEMO) { demo.pos += 15; return; }
-    var d = state.snapshot && state.snapshot.deck;
-    if (!d) return;
-    var f = Math.min(d.track_frames_total, d.track_position_frames + d.reel_rate * 15);
-    call('seek_track', { track: d.track_index, frame: f }).catch(function (e) { toast(String(e), true); });
-  });
-
-  els.scrubTrack.addEventListener('pointerdown', function (ev) {
-    var rect = els.scrubTrack.getBoundingClientRect();
-    var frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width));
-    if (DEMO) { demo.pos = frac * demo.dur; return; }
-    var d = state.snapshot && state.snapshot.deck;
-    if (!d || !d.track_frames_total) return;
-    call('seek_track', { track: d.track_index, frame: Math.round(frac * d.track_frames_total) })
-      .catch(function (e) { toast(String(e), true); });
   });
 
   document.addEventListener('keydown', function (ev) {
@@ -609,11 +650,34 @@
     }).catch(function () { /* non-fatal: the deck still works, it just forgets */ });
   }
 
+  // The guard's three numbers are one decision, not three: a listener thinks "catch true overs"
+  // or "be safe when I transcode", not "ceiling −2 dBTP with a 5 ms look-ahead". Presets set the
+  // fields; Custom reveals them for the rare case where a number actually matters.
+  var GUARD_PRESETS = {
+    safe:   { ceiling_dbtp: -1.0, lookahead_ms: 3, release_ms: 120 },
+    strict: { ceiling_dbtp: -2.0, lookahead_ms: 5, release_ms: 200 }
+  };
+
+  function guardPresetFromCfg(c) {
+    if (!c.limiter_enabled) return 'off';
+    for (var k in GUARD_PRESETS) {
+      var p = GUARD_PRESETS[k];
+      if (Math.abs((c.ceiling_dbtp || 0) - p.ceiling_dbtp) < 1e-6 &&
+          Math.abs((c.lookahead_ms || 0) - p.lookahead_ms) < 1e-6 &&
+          Math.abs((c.release_ms || 0) - p.release_ms) < 1e-6) return k;
+    }
+    return 'custom';
+  }
+
+  function paintGuardPreset() {
+    els.guardFields.hidden = els.guardPreset.value !== 'custom';
+  }
+
   function cfgFromForm() {
     return {
       trim_db: parseFloat(els.trim.value || '0'),
       volume_db: state.volumeDb,
-      limiter_enabled: !!els.limOn.checked,
+      limiter_enabled: els.guardPreset.value !== 'off',
       ceiling_dbtp: parseFloat(els.limCeil.value || '-1'),
       lookahead_ms: parseFloat(els.limLook.value || '3'),
       release_ms: parseFloat(els.limRel.value || '120'),
@@ -731,7 +795,17 @@
     applyConfig();
     toast('settings applied');
   });
-  els.limOn.addEventListener('change', applyConfig);
+  els.guardPreset.addEventListener('change', function () {
+    var p = GUARD_PRESETS[els.guardPreset.value];
+    if (p) {
+      els.limCeil.value = p.ceiling_dbtp;
+      els.limLook.value = p.lookahead_ms;
+      els.limRel.value = p.release_ms;
+    }
+    paintGuardPreset();
+    applyConfig();
+  });
+  paintGuardPreset();
 
   function refreshDevices() {
     if (DEMO) {
@@ -783,7 +857,63 @@
         renderDevices();
       });
     };
+    paintExcl();
   }
+
+  // Exclusive mode is not a second audio path: it simply opens the hardware PCM (hw:) instead of
+  // the mixer-backed default. ALSA's hw device talks to the card directly, so nothing else can mix
+  // into it and the stream runs at the file's rate. The toggle is honest about what it did: it is
+  // lit only while the engine really holds an hw: device.
+  function isExclusive(id) { return /:hw:/.test(id || ''); }
+
+  /// The hw: device on the same card as `id`, so switching does not silently change DACs.
+  function hwCounterpart(id) {
+    var m = /CARD=([^,]+)/.exec(id || '');
+    var card = m ? m[1] : '';
+    var hw = state.devices.filter(function (d) {
+      return isExclusive(d.id) && (!card || d.id.indexOf('CARD=' + card) >= 0);
+    });
+    if (hw.length) return hw[0].id;
+    // "default" names no card: the first hardware PCM is the best guess.
+    hw = state.devices.filter(function (d) { return isExclusive(d.id); });
+    return hw.length ? hw[0].id : '';
+  }
+
+  function paintExcl() {
+    var on = isExclusive(state.currentDevice);
+    els.btnExcl.classList.toggle('on', on);
+    els.btnExcl.setAttribute('aria-pressed', String(on));
+  }
+
+  function chooseDevice(id, quiet) {
+    return call('set_device', { id: id }).then(function () {
+      state.currentDevice = id;
+      renderDevices();
+      savePrefs();
+      if (!quiet) toast('output: ' + id);
+    });
+  }
+
+  els.btnExcl.addEventListener('click', function () {
+    if (DEMO) { toast('exclusive mode needs the engine'); return; }
+    if (isExclusive(state.currentDevice)) {
+      var back = state.prevDevice ||
+        (state.devices.filter(function (d) { return d.is_default; })[0] || {}).id ||
+        (state.devices[0] || {}).id || '';
+      state.prevDevice = '';
+      chooseDevice(back).catch(function (e) { toast(String(e), true); });
+      return;
+    }
+    var hw = hwCounterpart(state.currentDevice);
+    if (!hw) { toast('no hardware device for this output', true); return; }
+    state.prevDevice = state.currentDevice;
+    chooseDevice(hw).catch(function (e) {
+      // a busy hw: device is the usual failure: another player holds it exclusively
+      state.prevDevice = '';
+      toast(String(e), true);
+      renderDevices();
+    });
+  });
 
   els.btnOpen.addEventListener('click', function () {
     if (DEMO) { demoLibrary(); return; }
@@ -1030,7 +1160,7 @@
         track_index: demo.track,
         album_position_frames: Math.round(demo.pos * rate),
         track_position_frames: Math.round(demo.pos * rate),
-        reel_rate: rate,
+        device_rate: rate,
         channels: 2,
         album_frames_total: Math.round((a ? a.duration_secs : 0) * rate),
         track_frames_total: Math.round(demo.dur * rate),
@@ -1046,9 +1176,7 @@
           bit_perfect: !demoGuard && Math.abs(parseFloat(els.trim.value)) < 0.001 &&
             Math.abs(state.volumeDb) < 0.001,
           source_rate: rate, device_rate: rate, source_bits: 'S24'
-        },
-        gain_reduction_db: demo.guarding || 0,
-        limiter_engaged: demoGuard
+        }
       },
       meters: {
         vu_l: demo.vuL, vu_r: demo.vuR,
@@ -1097,10 +1225,11 @@
     setVolume(typeof c.volume_db === 'number' ? c.volume_db : 0, false);
     els.trim.value = c.trim_db || 0;
     els.trimVal.textContent = ((c.trim_db || 0) >= 0 ? '+' : '') + (c.trim_db || 0).toFixed(1) + ' dB';
-    els.limOn.checked = !!c.limiter_enabled;
     els.limCeil.value = c.ceiling_dbtp;
     els.limLook.value = c.lookahead_ms;
     els.limRel.value = c.release_ms;
+    els.guardPreset.value = guardPresetFromCfg(c);
+    paintGuardPreset();
     els.vuRef.value = c.vu_reference_db;
     els.bufMs.value = c.buffer_ms;
   }

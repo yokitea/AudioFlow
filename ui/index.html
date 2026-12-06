@@ -49,21 +49,58 @@
           </g>
         </svg>
 
-        <div class="bayplate">
-          <div class="row"><span class="k">SOURCE</span><span class="v" id="srcFormat">—</span></div>
-          <div class="row"><span class="k">RATE</span><span class="v" id="srcRate">—</span></div>
-          <div class="row"><span class="k">OUT</span><span class="v" id="devRate">—</span></div>
-          <div class="row"><span class="k">LATENCY</span><span class="v" id="latency">—</span></div>
-          <!-- The one control that is not a form field: it sets gain inside the engine, so the
-               operating system mixer never has to be touched. Attenuation only. -->
-          <div class="gainpod">
-            <div class="gainknob" id="gainKnob" role="slider" tabindex="0" aria-label="Output volume"
-                 aria-valuemin="-60" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0.0 dB">
-              <div class="gaindial" id="gainDial"><i></i></div>
-            </div>
-            <div class="gainread"><span id="gainVal">0.0</span><span class="unit"> dB</span></div>
-            <div class="gaincap">VOLUME</div>
+        <!-- Output plate, mounted in the tape bay: what the deck is playing, and the few controls
+             that can change the samples. The reels keep the left of the bay; this keeps the right,
+             so the face reads as one instrument instead of a player plus a form. -->
+        <div class="bayconsole">
+          <div class="bayplate">
+            <div class="row"><span class="k">SOURCE</span><span class="v" id="srcFormat">—</span></div>
+            <div class="row"><span class="k">RATE</span><span class="v" id="srcRate">—</span></div>
+            <div class="row"><span class="k">OUT</span><span class="v" id="devRate">—</span></div>
+            <div class="row"><span class="k">LATENCY</span><span class="v" id="latency">—</span></div>
           </div>
+
+          <div class="ctl">
+            <div class="consolehead">OUTPUT</div>
+            <div class="devrow">
+              <select id="deviceSel" class="sel"></select>
+              <button class="btn exclbtn" id="btnExcl" aria-pressed="false"
+                      title="open the hardware device directly (hw:), bypassing the ALSA mixer">EXCL</button>
+            </div>
+          </div>
+
+          <div class="ctl">
+            <div class="consolehead"><span>TRIM</span><span class="num" id="trimVal">0.0 dB</span></div>
+            <input type="range" id="trim" min="-12" max="12" step="0.1" value="0" />
+          </div>
+
+          <div class="ctl">
+            <div class="consolehead">TRUE&#8209;PEAK GUARD</div>
+            <select id="guardPreset" class="sel" title="ceiling / look-ahead / release, as one choice">
+              <option value="safe" selected title="ceiling −1.0 dBTP, 3 ms look-ahead, 120 ms release">Safe</option>
+              <option value="strict" title="ceiling −2.0 dBTP, 5 ms look-ahead, 200 ms release">Strict</option>
+              <option value="off" title="guard bypassed">Off</option>
+              <option value="custom" title="set ceiling, look-ahead and release yourself">Custom…</option>
+            </select>
+            <div class="guardfields" id="guardFields" hidden>
+              <label class="fld"><span>ceiling dBTP</span><input type="number" id="limCeil" step="0.1" value="-1.0" title="ceiling in dBTP" /></label>
+              <label class="fld"><span>lookahead ms</span><input type="number" id="limLook" step="0.5" min="1" max="10" value="3" title="look-ahead in ms" /></label>
+              <label class="fld"><span>release ms</span><input type="number" id="limRel" step="10" min="20" max="800" value="120" title="release in ms" /></label>
+            </div>
+          </div>
+
+          <div class="ctlrow">
+            <div class="ctl">
+              <div class="consolehead">RING</div>
+              <label class="fld"><input type="number" id="bufMs" step="10" min="40" max="1000" value="250" /><em>ms</em></label>
+            </div>
+            <div class="ctl">
+              <div class="consolehead">VU ALIGN</div>
+              <label class="fld"><input type="number" id="vuRef" step="1" min="-30" max="0" value="-18" /><em>dBFS</em></label>
+            </div>
+          </div>
+
+          <button class="btn apply" id="btnApply">Apply</button>
         </div>
       </div>
 
@@ -102,7 +139,6 @@
           </div>
         </div>
       </div>
-    </div>
 
       <!-- what the samples actually went through on the way out -->
       <div class="path" id="pathStrip" title="stages the current stream passes through">
@@ -122,18 +158,37 @@
         </div>
         <div class="pathtail" id="pathTail">idle</div>
       </div>
+    </div>
 
     <!-- transport -->
     <div class="transport">
-      <div class="keys">
-        <button class="key" id="kPrev" title="previous track"><span>&#9198;&#9198;</span></button>
-        <button class="key" id="kRew" title="back to start"><span>&#9198;&#9198;</span></button>
-        <button class="key wide primary" id="kPlay" title="play"><span>PLAY</span></button>
-        <button class="key wide" id="kPause" title="pause"><span>PAUSE</span></button>
-        <button class="key wide" id="kStop" title="stop"><span>STOP</span></button>
-        <button class="key" id="kFwd" title="skip forward"><span>&#9197;&#9197;</span></button>
-        <button class="key" id="kNext" title="next track"><span>&#9197;&#9197;</span></button>
+      <div class="transporttop">
+        <div class="keys">
+          <button class="key" id="kPrev" title="previous track"><span>&#9198;&#9198;</span></button>
+          <button class="key" id="kRew" title="back to start"><span>&#9198;&#9198;</span></button>
+          <button class="key wide primary" id="kPlay" title="play"><span>PLAY</span></button>
+          <button class="key wide" id="kPause" title="pause"><span>PAUSE</span></button>
+          <button class="key wide" id="kStop" title="stop"><span>STOP</span></button>
+          <button class="key" id="kNext" title="next track"><span>&#9197;&#9197;</span></button>
+          <button class="key revkey" id="kRev" aria-pressed="false"
+                  title="auto-reverse: when this reel ends, play the next album on the shelf"><span>REV</span></button>
+        </div>
+
+        <!-- The listening level sits at the right end of the transport, under the right needle and
+             beside the hand that is already reaching for PLAY. It is gain inside the engine, not the
+             system mixer: attenuation only, so it can never push a master past the guard's ceiling. -->
+        <div class="gainpod">
+          <div class="gainknob" id="gainKnob" role="slider" tabindex="0" aria-label="Output volume"
+               aria-valuemin="-60" aria-valuemax="0" aria-valuenow="0" aria-valuetext="0.0 dB">
+            <div class="gaindial" id="gainDial"><i></i></div>
+          </div>
+          <div class="gaintext">
+            <div class="gainread"><span id="gainVal">0.0</span><span class="unit"> dB</span></div>
+            <div class="gaincap">VOLUME</div>
+          </div>
+        </div>
       </div>
+
       <div class="scrub">
         <div class="scrubhead">
           <span id="nowPlaying">no reel loaded</span>
@@ -184,35 +239,17 @@
       </div>
     </div>
 
-    <div class="console">
-      <div class="consolehead">OUTPUT</div>
-      <select id="deviceSel" class="sel"></select>
-
-      <div class="consolehead">TRIM</div>
-      <div class="knobrow">
-        <input type="range" id="trim" min="-12" max="12" step="0.1" value="0" />
-        <span class="num" id="trimVal">0.0 dB</span>
+    <!-- The sleeve. Real embedded artwork is a later feature; until then the cover carries the
+         loaded album's name and artist, so the panel still answers "what is on the deck". -->
+    <div class="cover">
+      <div class="coversleeve">
+        <img class="coverart" id="coverArt" alt="" />
+        <span class="covertag">ALBUM COVER</span>
+        <div class="covertext">
+          <span class="covertitle" id="coverTitle">no reel loaded</span>
+          <span class="coverartist" id="coverArtist"></span>
+        </div>
       </div>
-
-      <div class="consolehead">TRUE&#8209;PEAK GUARD</div>
-      <div class="toggle">
-        <label><input type="checkbox" id="limOn" checked /> armed</label>
-        <span class="hint">catches inter-sample overshoot only</span>
-      </div>
-      <div class="grid2">
-        <label class="fld"><span>ceiling</span><input type="number" id="limCeil" step="0.1" value="-1.0" /><em>dBTP</em></label>
-        <label class="fld"><span>look-ahead</span><input type="number" id="limLook" step="0.5" min="1" max="10" value="3" /><em>ms</em></label>
-        <label class="fld"><span>release</span><input type="number" id="limRel" step="10" min="20" max="800" value="120" /><em>ms</em></label>
-        <label class="fld"><span>VU align</span><input type="number" id="vuRef" step="1" min="-30" max="0" value="-18" /><em>dBFS</em></label>
-      </div>
-      <div class="grid2">
-        <label class="fld"><span>ring depth</span><input type="number" id="bufMs" step="10" min="40" max="1000" value="250" /><em>ms</em></label>
-        <div class="applywrap"><button class="btn apply" id="btnApply">Apply</button></div>
-      </div>
-      <p class="fine">
-        Trim and guard are the only stages that can touch sample values. With both at rest and the
-        DAC running at the file's rate, the BIT&nbsp;PERFECT lamp stays lit.
-      </p>
     </div>
   </aside>
 

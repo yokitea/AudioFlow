@@ -19,6 +19,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 log = { workspace = true }
 env_logger = "0.11"
+base64 = "0.22"
+# MPRIS (media keys, panel widgets) on the session bus. Linux only; see mpris.rs.
+zbus = "5"
 # only the sync primitives: the dialog plugin answers on its own thread and the command awaits it
 tokio = { version = "1", features = ["sync"] }
 audioflow-engine = { path = "../engine", version = "0.1.0" }

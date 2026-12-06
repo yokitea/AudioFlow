@@ -72,10 +72,10 @@ body {
 .deckface {
   flex: 1;
   min-height: 0;
-  padding: 18px 22px 12px 26px;
+  padding: 18px 22px 10px 26px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .brand { display: flex; align-items: baseline; gap: 14px; }
@@ -98,19 +98,22 @@ body {
 
 .tapebay {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 168px;
-  align-items: center;
+  /* The console is a side plate, not a second column: it takes a quarter of the bay so the reels
+     keep the width they need. */
+  grid-template-columns: minmax(0, 1fr) clamp(190px, 31%, 240px);
+  align-items: stretch;
   flex: 1 1 auto;
-  min-height: 150px;
-  gap: 16px;
-  padding: 6px 8px 2px;
+  min-height: 280px;
+  gap: 14px;
+  padding: 10px;
   overflow: hidden;
   border-radius: 10px;
   background: linear-gradient(180deg, #131110, #1c1917 55%, #100f0e);
   box-shadow: inset 0 2px 10px rgba(0, 0, 0, 0.75), 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
-.reels { width: 100%; height: 100%; max-height: 260px; display: block; }
+/* the reels keep their aspect and float in the well; the output plate anchors the right side */
+.reels { width: 100%; height: auto; max-height: 100%; align-self: center; display: block; }
 
 .flange { fill: #191715; stroke: #4d463f; stroke-width: 2; }
 .hub { fill: #2a2724; stroke: #5f564c; stroke-width: 1.5; }
@@ -134,29 +137,55 @@ body {
   letter-spacing: 0.14em;
 }
 
+/* ------------------------------------------------------------------ output plate */
+
+/* Mounted in the tape bay beside the reels. One column: what is playing at the top, then the only
+   controls that can change the samples. Scrolls rather than clipping when the panel is short. */
+.bayconsole {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 6px 10px 4px;
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(31, 28, 24, 0.95), rgba(19, 17, 15, 0.95));
+  border: 1px solid #0a0908;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    inset 0 -14px 26px rgba(0, 0, 0, 0.45),
+    0 6px 16px rgba(0, 0, 0, 0.45);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
 .bayplate {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  padding: 10px 12px;
-  border-radius: 7px;
-  background: linear-gradient(180deg, #14120f, #1e1b18);
-  border: 1px solid #0a0908;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  gap: 1px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
 }
 
-.bayplate .row { display: flex; justify-content: space-between; gap: 8px; }
+.bayplate .row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; min-width: 0; }
 .bayplate .k {
-  font: 9px ui-monospace, Menlo, monospace;
-  letter-spacing: 0.16em;
+  flex: 0 0 auto;
+  font: 8.5px ui-monospace, Menlo, monospace;
+  letter-spacing: 0.14em;
   color: #7d7264;
 }
 .bayplate .v {
-  font: 12px ui-monospace, "SF Mono", Menlo, monospace;
+  flex: 0 1 auto;
+  min-width: 0;
+  font: 11px/1.3 ui-monospace, "SF Mono", Menlo, monospace;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: right;
   color: #e3c88e;
   text-shadow: 0 0 10px rgba(227, 200, 142, 0.25);
 }
+
+.bayconsole .btn.apply { margin-top: auto; }
 
 /* ------------------------------------------------------------------ meters */
 
@@ -164,7 +193,8 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 150px minmax(0, 1fr);
   gap: 14px;
-  align-items: end;
+  /* all three columns share one height: the needles and the counter are one instrument */
+  align-items: stretch;
   /* The meters are the instrument. They keep their size; the tape bay above gives up height first. */
   flex: 0 0 auto;
 }
@@ -211,6 +241,8 @@ body {
 .centercolumn {
   display: flex;
   flex-direction: column;
+  /* counter, guard and lamps share the needle height instead of bunching at the top */
+  justify-content: space-between;
   gap: 9px;
   padding: 10px 10px 12px;
   border-radius: 9px;
@@ -264,72 +296,92 @@ body {
 
 /* ------------------------------------------------------------------ volume knob */
 
-/* The listening level, as a physical knob on the output plate. It is the one control that is not
-   a form field: the engine scales the samples itself, so the OS mixer is left alone and the deck
-   cannot be fooled by another app changing the system volume mid-track. */
+/* The listening level at the right end of the transport, beside the hand that is already on PLAY.
+   It is gain inside the engine, not the system mixer — attenuation only, so it can never push a
+   master past the guard's ceiling. */
 .gainpod {
-  margin-top: auto;
-  padding-top: 8px;
+  flex: 0 0 auto;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 11px;
+  padding: 5px 13px 5px 7px;
+  border-radius: 10px;
+  background: linear-gradient(180deg, #26221e, #171412);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), inset 0 -8px 16px rgba(0, 0, 0, 0.5);
 }
 .gainknob {
   position: relative;
-  width: 48px;
-  height: 48px;
-  padding: 4px;
+  width: 80px;
+  height: 80px;
+  padding: 5px;
   border-radius: 50%;
   cursor: grab;
   touch-action: none;
-  /* knurled skirt: the part a thumb would grip */
-  background: repeating-conic-gradient(from 0deg, #3b3630 0deg 3deg, #26221e 3deg 6deg);
+  /* knurled brass skirt: fine radial teeth, lit from above */
+  background:
+    repeating-conic-gradient(from 0deg,
+      #a97e35 0deg 1.6deg,
+      #5a421a 1.6deg 3.2deg);
   box-shadow:
-    0 2px 8px rgba(0, 0, 0, 0.7),
-    0 0 0 1px #0a0908,
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    0 6px 18px rgba(0, 0, 0, 0.75),
+    0 0 0 1px #070605,
+    inset 0 2px 3px rgba(255, 236, 190, 0.28),
+    inset 0 -7px 12px rgba(0, 0, 0, 0.62);
 }
 /* a clicked knob keeps focus so the arrow keys work; the ring says so without shouting */
 .gainknob:focus-visible {
   outline: 1px solid rgba(224, 166, 87, 0.5);
-  outline-offset: 3px;
+  outline-offset: 4px;
 }
 .gainknob.drag { cursor: grabbing; }
 /* the cap turns; the skirt does not, which is what makes the travel readable at a glance */
 .gaindial {
   position: absolute;
-  inset: 4px;
+  inset: 5px;
   border-radius: 50%;
   transform: rotate(-135deg);
   will-change: transform;
-  background: radial-gradient(circle at 50% 28%, #59524a, #332d27 58%, #171412 100%);
+  background:
+    radial-gradient(circle at 50% 24%, #f7e6b8 0%, #e3c07a 24%, #b98d45 52%, #7b5a24 80%, #3e2d0e 100%);
   box-shadow:
-    inset 0 1px 1px rgba(255, 255, 255, 0.2),
-    inset 0 -3px 7px rgba(0, 0, 0, 0.65),
-    0 1px 2px rgba(0, 0, 0, 0.55);
+    inset 0 2px 2px rgba(255, 248, 220, 0.55),
+    inset 0 -7px 14px rgba(0, 0, 0, 0.55),
+    0 1px 3px rgba(0, 0, 0, 0.6);
+}
+/* a faint spun-metal grain so the cap reads as machined, not as a flat gradient */
+.gaindial::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: repeating-conic-gradient(from 0deg,
+    rgba(255, 255, 255, 0.05) 0deg 1deg,
+    rgba(0, 0, 0, 0.07) 1deg 2deg);
+  opacity: 0.55;
 }
 .gaindial i {
   position: absolute;
   left: 50%;
-  top: 3px;
-  width: 2px;
-  height: 38%;
-  margin-left: -1px;
-  border-radius: 1px;
-  background: linear-gradient(#f8e2b8, #e0a657);
-  box-shadow: 0 0 7px rgba(224, 166, 87, 0.6);
+  top: 5%;
+  width: 3px;
+  height: 34%;
+  margin-left: -1.5px;
+  border-radius: 2px;
+  background: linear-gradient(#fff7e0, #e0a657);
+  box-shadow: 0 0 8px rgba(255, 220, 150, 0.65);
+  z-index: 1;
 }
+.gaintext { display: flex; flex-direction: column; gap: 1px; min-width: 58px; }
 .gainread {
-  font: 11px ui-monospace, "SF Mono", Menlo, monospace;
-  color: #e3c88e;
+  font: 600 15px ui-monospace, "SF Mono", Menlo, monospace;
+  color: #f0d49a;
   letter-spacing: 0.02em;
-  text-shadow: 0 0 10px rgba(227, 200, 142, 0.22);
+  text-shadow: 0 0 12px rgba(240, 200, 130, 0.3);
 }
-.gainread .unit { font-size: 9px; color: #7d7264; }
+.gainread .unit { font-size: 10px; color: #8c8073; font-weight: 400; }
 .gaincap {
-  font: 8px ui-monospace, Menlo, monospace;
-  letter-spacing: 0.18em;
+  font: 8.5px ui-monospace, Menlo, monospace;
+  letter-spacing: 0.2em;
   color: #7d7264;
 }
 
@@ -407,13 +459,15 @@ body {
 .transport {
   margin-top: auto;
   flex: 0 0 auto;
-  padding: 12px 22px 16px 26px;
+  padding: 10px 22px 12px 26px;
   border-top: 1px solid #0d0c0b;
   background: linear-gradient(180deg, #1a1816, #131110);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
-.keys { display: flex; gap: 7px; flex-wrap: wrap; }
+.transporttop { display: flex; align-items: center; gap: 18px; }
+
+.keys { display: flex; gap: 7px; flex-wrap: wrap; flex: 1 1 auto; min-width: 0; }
 
 .key {
   appearance: none;
@@ -448,6 +502,14 @@ body {
 }
 .key[disabled] { opacity: 0.4; cursor: default; }
 
+/* Auto-reverse is a switch, not a momentary key: it stays lit while it is armed. */
+.revkey.on {
+  color: #17120a;
+  background: linear-gradient(180deg, #f0d49a, #c8963f);
+  border-color: #6b5220;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0 12px rgba(240, 200, 120, 0.28);
+}
+
 .scrub { margin-top: 13px; }
 .scrubhead {
   display: flex;
@@ -468,7 +530,7 @@ body {
   background: #0d0c0b;
   border: 1px solid #000;
   box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.85);
-  cursor: pointer;
+  cursor: default;
   overflow: hidden;
 }
 .scrubfill {
@@ -479,7 +541,8 @@ body {
   border-right: 1px solid rgba(255, 224, 160, 0.8);
 }
 .scrubticks { position: absolute; inset: 0; pointer-events: none; }
-.scrubticks i { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(210, 190, 150, 0.25); }
+/* the track's peak envelope, drawn behind the fill: a tape ribbon, not a spectrum */
+.scrubwave { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }.scrubticks i { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(210, 190, 150, 0.25); }
 .scrubhead-mark {
   position: absolute;
   top: 0; bottom: 0;
@@ -502,7 +565,7 @@ body {
   background: linear-gradient(180deg, #241f1c, #16130f 60%, #100e0c);
   border: 1px solid #0a0908;
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 18px 40px rgba(0, 0, 0, 0.55);
-  /* the console can outgrow a short panel; scroll it rather than clip the Apply button */
+  /* the lists can outgrow a short panel; scroll them rather than clip the shelf */
   overflow-x: hidden;
   overflow-y: auto;
 }
@@ -526,6 +589,19 @@ body {
 .btn:active { transform: translateY(1px); box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.6); }
 .btn.apply { width: 100%; }
 
+/* Output row: the device list shares its line with the exclusive switch, which opens the hardware
+   PCM (hw:) instead of the mixer-backed default. */
+.devrow { display: flex; align-items: center; gap: 6px; }
+.devrow .sel { flex: 1 1 auto; min-width: 0; }
+.exclbtn { padding: 5px 7px; letter-spacing: 0.1em; }
+.exclbtn.on {
+  color: #17120a;
+  background: linear-gradient(180deg, #f0d49a, #c8963f);
+  border-color: #6b5220;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0 12px rgba(240, 200, 120, 0.28);
+}
+.exclbtn.on:hover { color: #17120a; }
+
 .scaninfo {
   font: 10px ui-monospace, Menlo, monospace;
   color: #8c8073;
@@ -544,6 +620,130 @@ body {
      albums" — which is exactly the bug when the window is squeezed vertically */
   min-height: 132px;
 }
+
+/* ------------------------------------------------------------------ sleeve */
+
+/* Real embedded artwork is a later feature. Until then the cover is a sleeve that still answers
+   "what is on the deck": the album name, the artist, and a faint record behind the paper. */
+.cover {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  min-height: 0;
+  padding-top: 2px;
+}
+
+/* A sleeve, not a poster: it never grows taller than the panel can spare, and the type inside is
+   sized against the sleeve so a long album name wraps instead of turning into a headline. */
+.coversleeve {
+  position: relative;
+  width: min(100%, clamp(160px, 32vh, 320px));
+  aspect-ratio: 1 / 1;
+  margin: 0 auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  overflow: hidden;
+  border-radius: 6px;
+  border: 1px solid #0a0908;
+  background:
+    linear-gradient(150deg, rgba(255, 255, 255, 0.035), transparent 42%),
+    radial-gradient(circle at 50% 38%, #2b2621 0%, #171412 62%, #100e0c 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.04),
+    inset 0 -22px 44px rgba(0, 0, 0, 0.55),
+    0 10px 26px rgba(0, 0, 0, 0.5);
+}
+
+/* a record pressed behind the sleeve, so the placeholder reads as an album cover and not an empty
+   black box; the grooves are one-pixel rings at very low contrast */
+.coversleeve::before {
+  content: "";
+  position: absolute;
+  z-index: 0;
+  width: 64%;
+  aspect-ratio: 1 / 1;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 50% 50%,
+      #0c0b0a 0 17%, transparent 17.5%),
+    repeating-radial-gradient(circle at 50% 50%,
+      rgba(255, 255, 255, 0.045) 0 1px,
+      transparent 1px 4px);
+  opacity: 0.7;
+}
+
+.covertag {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  z-index: 1;
+  max-width: calc(100% - 24px);
+  font: 8px ui-monospace, Menlo, monospace;
+  letter-spacing: 0.22em;
+  color: #6f665c;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.covertitle {
+  max-width: 100%;
+  font-family: Georgia, "Times New Roman", serif;
+  font-weight: 400;
+  font-size: clamp(15px, 2.4vh, 20px);
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  color: #e8dcc4;
+  text-shadow: 0 1px 0 #000, 0 0 18px rgba(226, 178, 96, 0.12);
+  overflow-wrap: anywhere;
+}
+
+.coverartist {
+  max-width: 100%;
+  font: 9.5px/1.3 ui-monospace, Menlo, monospace;
+  letter-spacing: 0.12em;
+  color: #8c8073;
+  overflow-wrap: anywhere;
+}
+
+/* The words sit in their own absolutely positioned layer instead of being flex items of the
+   sleeve: WebKit laid the flex children out but never painted them, while the absolutely
+   positioned label did paint. This keeps all the text above the record in one predictable box. */
+.covertext {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 18px;
+  text-align: center;
+  pointer-events: none;
+}
+
+/* The album's own cover, when the files carry one: it fills the sleeve and the placeholder record
+   and words step aside. */
+.coverart {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 5px;
+  display: none;
+}
+.coversleeve.has-art .coverart { display: block; }
+.coversleeve.has-art::before { display: none; }
+.coversleeve.has-art .covertag,
+.coversleeve.has-art .covertext { display: none; }
 
 .albums, .tracks {
   display: flex;
@@ -651,13 +851,38 @@ body {
 .albumitem { flex-direction: column; gap: 1px; }
 .list li.album .nm { max-width: 100%; }
 
-.console {
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
-  padding-top: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
+/* controls inside the output plate: one label over one field, so the column reads top to bottom */
+.ctl { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ctl .consolehead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.ctl .consolehead .num { min-width: 0; }
+.bayconsole .btn.apply { width: 100%; padding: 6px 12px; }
+
+/* ring depth and the meter's calibration share a row: both are set-and-forget */
+.ctlrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+.ctlrow .fld input { flex: 1 1 auto; width: auto; min-width: 0; }
+
+/* Custom guard: three numbers on one compact line, labels above so the panel does not grow a row
+   of units and a row of labels. */
+.guardfields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  margin-top: 0;
+  padding-top: 1px;
+  border-top: 1px solid rgba(255, 255, 255, 0.05);
 }
+.guardfields[hidden] { display: none; }
+.guardfields .fld { flex-direction: column; align-items: stretch; gap: 1px; }
+.guardfields .fld span {
+  min-width: 0;
+  font-size: 7.5px;
+  line-height: 1;
+  letter-spacing: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.guardfields .fld input { width: 100%; padding: 4px 5px; }
 
 .consolehead {
   font: 8.5px ui-monospace, Menlo, monospace;
@@ -685,7 +910,6 @@ input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; marg
 input[type="number"] { -moz-appearance: textfield; appearance: textfield; }
 .fld input { width: 62px; }
 
-.knobrow { display: flex; align-items: center; gap: 10px; }
 .num { font: 11px ui-monospace, Menlo, monospace; color: #e3c88e; min-width: 56px; text-align: right; }
 
 input[type="range"] {
@@ -719,23 +943,10 @@ input[type="range"]::-moz-range-thumb {
   border: 1px solid #2a2318;
 }
 
-.toggle { display: flex; align-items: center; gap: 10px; }
-.toggle label { font: 10px ui-monospace, Menlo, monospace; color: #bdb2a2; letter-spacing: 0.1em; display: flex; align-items: center; gap: 6px; }
-.toggle input { accent-color: #e0a657; }
-.hint { font: 9.5px ui-monospace, Menlo, monospace; color: #6f665c; }
-
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
 .fld { display: flex; align-items: center; gap: 5px; }
 .fld span { font: 9px ui-monospace, Menlo, monospace; color: #7d7264; min-width: 52px; letter-spacing: 0.08em; }
 .fld input { width: 58px; text-align: right; }
 .fld em { font: 9px ui-monospace, Menlo, monospace; color: #6f665c; font-style: normal; }
-.applywrap { display: flex; align-items: center; }
-
-.fine {
-  margin: 2px 0 0;
-  font: 9.5px/1.5 ui-monospace, Menlo, monospace;
-  color: #6b6157;
-}
 
 .toast {
   position: absolute;
@@ -778,18 +989,19 @@ input[type="range"]::-moz-range-thumb {
   .pathtail { letter-spacing: 0.04em; }
 }
 
-/* Short panels: tighten the furniture, never the instruments. The tape bay absorbs the loss. */
+/* Short panels: tighten the furniture, never the instruments. The output plate scrolls if the
+   panel is shorter than its controls, rather than clipping the Apply button. */
 @media (max-height: 720px) {
   .deckface { padding: 10px 16px 8px 20px; gap: 8px; }
   .logo { font-size: 18px; }
   .tapebay {
-    grid-template-columns: minmax(0, 1fr) 176px;
-    min-height: 88px;
+    grid-template-columns: minmax(0, 1fr) 214px;
+    min-height: 190px;
     gap: 10px;
-    padding: 4px 6px 2px;
+    padding: 8px;
   }
-  .reels { max-height: 170px; }
-  .bayplate { padding: 8px 10px; gap: 3px; }
+  .bayconsole { gap: 5px; padding: 8px 10px; }
+  .bayplate { gap: 1px; padding-bottom: 5px; }
   .meterrow { gap: 10px; }
   .meterbox { padding: 6px 6px 4px; }
   .lampgroup { padding-top: 4px; }
@@ -800,11 +1012,25 @@ input[type="range"]::-moz-range-thumb {
   .key { padding: 7px 10px; }
   .scrub { margin-top: 8px; }
   .scrubhead { margin-bottom: 4px; }
-  .console { gap: 5px; }
+  .guardfields { gap: 4px; }
   /* the knob gives up a little diameter, like the keys, before the plate runs out of room */
-  .gainpod { padding-top: 4px; gap: 2px; }
-  .gainknob { width: 42px; height: 42px; padding: 3px; }
-  .gaindial { inset: 3px; }
+  .gainpod { padding: 4px 10px 4px 6px; gap: 9px; }
+  .gainknob { width: 64px; height: 64px; padding: 4px; }
+  .gaindial { inset: 4px; }
+  .gainread { font-size: 13px; }
+}
+
+/* Below ~1100 the deck column is narrower, so the keys and the knob share the row at a smaller
+   size instead of the last two keys wrapping onto a second line. */
+@media (max-width: 1100px) {
+  .transporttop { gap: 12px; }
+  .keys { gap: 5px; }
+  .key { min-width: 50px; padding: 7px 7px; }
+  .key.wide { min-width: 60px; }
+  .gainpod { padding: 4px 10px 4px 6px; gap: 9px; }
+  .gainknob { width: 68px; height: 68px; padding: 4px; }
+  .gaindial { inset: 4px; }
+  .gainread { font-size: 13px; }
 }
 
 /* Below ~900 two columns crowd each other, so the shelf goes underneath and the page scrolls. */
@@ -826,8 +1052,8 @@ input[type="range"]::-moz-range-thumb {
 @media (max-width: 780px) {
   .meterrow { grid-template-columns: minmax(0, 1fr); }
   .centercolumn { order: -1; }
+  /* the bay stacks: reels above, the output plate below at full width */
   .tapebay { grid-template-columns: minmax(0, 1fr); }
-  .bayplate { flex-direction: row; }
 }
 
 .cue {
@@ -935,15 +1161,17 @@ input[type="range"]::-moz-range-thumb {
   .tapebay {
     grid-template-columns: minmax(0, 1fr);
     min-height: 84px;
-    gap: 6px;
-    padding: 4px 6px 2px;
+    gap: 8px;
+    padding: 8px;
   }
-  .reels { max-height: 112px; }
-  .bayplate { flex-direction: row; flex-wrap: wrap; gap: 4px 12px; padding: 6px 8px; }
-  .bayplate .row { flex: 1 1 38%; }
-  .gainpod { flex: 0 0 auto; padding: 0; gap: 0; }
-  .gainknob { width: 38px; height: 38px; padding: 2px; }
-  .gaindial { inset: 2px; }
+  .reels { max-height: 150px; }
+  .bayconsole { padding: 8px 10px; gap: 6px; }
+  .bayplate { flex-direction: row; flex-wrap: wrap; gap: 4px 14px; padding-bottom: 6px; }
+  .bayplate .row { flex: 1 1 40%; }
+  .gainpod { padding: 4px 10px 4px 5px; gap: 9px; }
+  .gainknob { width: 60px; height: 60px; padding: 4px; }
+  .gaindial { inset: 4px; }
+  .gainread { font-size: 12px; }
 
   /* centre column goes above the two needles, which stay side by side and square-ish */
   .meterrow { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }

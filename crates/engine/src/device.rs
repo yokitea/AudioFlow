@@ -19,6 +19,14 @@ use serde::{Deserialize, Serialize};
 use crate::error::{EngineError, Result};
 use crate::model::{BitDepth, Hertz};
 
+/// Frames per device period. ALSA's own default buffer here was 32768 frames (~743 ms at
+/// 44.1 kHz): the meters are fed when audio enters ALSA, so the needles ran most of a second ahead
+/// of the sound, and a seek kept playing the old position from the device buffer long after the
+/// ring had been flushed. cpal sets period = this and buffer = 2 periods, so 1024 gives a ~23 ms
+/// period and a ~46 ms buffer at 44.1 kHz - small enough to stay in sync, large enough that the
+/// 250 ms read-ahead ring, not the device, absorbs disk jitter.
+pub const DEVICE_PERIOD_FRAMES: u32 = 1024;
+
 /// A device as the UI sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInfo {
@@ -560,7 +568,7 @@ fn make_plan(
                 2
             },
             sample_rate: cfg.sample_rate,
-            buffer_size: cpal::BufferSize::Default,
+            buffer_size: cpal::BufferSize::Fixed(DEVICE_PERIOD_FRAMES),
         },
         sample_format: chosen.sample_format(),
         rate,
@@ -678,7 +686,7 @@ mod tests {
             config: StreamConfig {
                 channels: 2,
                 sample_rate: 48_000,
-                buffer_size: cpal::BufferSize::Default,
+                buffer_size: cpal::BufferSize::Fixed(DEVICE_PERIOD_FRAMES),
             },
             sample_format: SampleFormat::F64,
             rate: 48_000,

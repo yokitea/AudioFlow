@@ -14,6 +14,8 @@
 //! The desktop `main.rs` is a thin wrapper around `run()`.
 
 mod engine_thread;
+#[cfg(target_os = "linux")]
+mod mpris;
 
 use engine_thread::{EngineHandle, EngineProxy, Req, Resp};
 use serde::{Deserialize, Serialize};
@@ -217,6 +219,24 @@ async fn load_reel(state: State<'_, AppState>, index: usize) -> Result<(), Strin
     oneway(proxy_of(&state)?, Req::Load(index)).await
 }
 
+/// Front cover of an album folder as a data URL, or null when there is none. On demand: the deck
+/// asks when an album is selected, so megabyte covers never ride the shelf payload. Reading the
+/// file is blocking work, so it runs off the main thread like every other command.
+#[tauri::command]
+async fn cover_art(dir: String) -> Result<Option<String>, String> {
+    use base64::Engine as _;
+    tauri::async_runtime::spawn_blocking(move || {
+        audioflow_engine::library::cover(std::path::Path::new(&dir)).map(|(mime, data)| {
+            format!(
+                "data:{mime};base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(data)
+            )
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn transport(state: State<'_, AppState>, which: String) -> Result<(), String> {
     let req = match which.as_str() {
@@ -264,7 +284,24 @@ async fn snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
     }
 }
 
+/// Work around a WebKitGTK + Mesa crash on this class of machine: with the DMA-BUF renderer on,
+/// closing the window frees corrupted heap ("free(): corrupted unsorted chunks"), and it can crash
+/// mid-session too. It is a driver bug, not ours, and the software path is plenty for a 2D deck.
+/// Only set when the environment does not already say otherwise, so a working GPU config can opt
+/// back in.
+#[cfg(target_os = "linux")]
+fn webview_env_workarounds() {
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // 2021 edition: set_var is safe here, and this runs before any thread is spawned.
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn webview_env_workarounds() {}
+
 pub fn run() {
+    webview_env_workarounds();
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or("warn,audioflow=info,audioflow_engine=info"),
     )
@@ -299,8 +336,12 @@ pub fn run() {
             {
                 let st = app.state::<AppState>();
                 *st.engine.lock().unwrap() = Some(handle);
-                *st.proxy.lock().unwrap() = Some(proxy);
+                *st.proxy.lock().unwrap() = Some(proxy.clone());
             }
+            // Media keys and panel widgets speak MPRIS. Optional by design: no session bus just
+            // means the deck is driven by the mouse.
+            #[cfg(target_os = "linux")]
+            mpris::spawn(app.handle().clone(), proxy);
             log::info!(
                 "AudioFlow {} — engine thread up",
                 app.package_info().version
@@ -318,6 +359,7 @@ pub fn run() {
             scan_shelf,
             album_folders,
             load_reel,
+            cover_art,
             transport,
             seek_track,
             set_config,

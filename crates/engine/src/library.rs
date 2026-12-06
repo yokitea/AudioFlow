@@ -87,6 +87,14 @@ fn accepted(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Image files that can stand in for a cover when the audio carries none.
+fn is_image(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| ["jpg", "jpeg", "png", "webp", "gif", "bmp"].iter().any(|a| e.eq_ignore_ascii_case(a)))
+        .unwrap_or(false)
+}
+
 fn str_of(tag: &Tag, key: ItemKey) -> String {
     tag.get_string(key).unwrap_or("").to_string()
 }
@@ -100,7 +108,7 @@ pub fn inspect(path: &Path, index: u32) -> Result<TrackInfo> {
     let src = decoder::inspect(path)?;
     let mut info = TrackInfo {
         range: None,
-        dsd_rate: 0,
+        dsd_rate: None,
         path: path.to_string_lossy().into_owned(),
         index,
         artist: String::new(),
@@ -491,7 +499,7 @@ fn reel_from_cue(dir: &Path, sheet: &Path) -> Result<Reel> {
             encoder_padding: 0,
             frame_count_exact: true,
             range: Some(range),
-            dsd_rate: 0,
+            dsd_rate: None,
         };
         out_tracks.push(ti);
     }
@@ -810,7 +818,7 @@ fn inspect_dsd(path: &Path, index: u32) -> Result<TrackInfo> {
         channels: d.channels as u16,
         duration_frames: frames,
         duration_secs: d.seconds(),
-        dsd_rate: d.rate,
+        dsd_rate: Some(d.rate),
         frame_count_exact: true,
         ..Default::default()
     })
@@ -848,8 +856,85 @@ fn sectors_to_frames(sectors: u64, rate: Hertz) -> u64 {
 }
 
 /// Read a folder's audio files into one ordered reel.
-fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<()> {
+/// Front cover for one album folder, on demand: the first audio file's embedded picture, else a
+/// sidecar image next to the tracks. Covers are megabytes and the shelf holds many albums, so this
+/// never rides the reels payload; the deck asks for it when an album is selected.
+pub fn cover(dir: &Path) -> Option<(String, Vec<u8>)> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| accepted(p))
+        .collect();
     files.sort();
+    for f in files {
+        let Some(tf) = read_tags(&f) else { continue };
+        for tag in tf.tags() {
+            let Some(pic) = tag.pictures().first() else {
+                continue;
+            };
+            let data = pic.data();
+            if data.is_empty() {
+                continue;
+            }
+            let mime = pic
+                .mime_type()
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_else(|| "image/jpeg".to_string());
+            return Some((mime, data.to_vec()));
+        }
+    }
+    // No embedded art: a rip usually drops a cover scan next to the tracks. The name is free-form
+    // ("Artist - Album.jpg"), so any image counts; a cover/front/folder name wins, then the largest
+    // file, since a cover scan dwarfs a booklet thumbnail.
+    let mut images: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| is_image(p))
+        .collect();
+    images.sort_by_key(|p| {
+        let n = p
+            .file_name()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let named = if n.contains("cover") {
+            0
+        } else if n.contains("front") {
+            1
+        } else if n.contains("folder") {
+            2
+        } else if n.contains("album") {
+            3
+        } else {
+            4
+        };
+        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        (named, std::cmp::Reverse(size))
+    });
+    for p in images {
+        let Ok(data) = std::fs::read(&p) else { continue };
+        if data.is_empty() {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_lowercase();
+        let mime = match ext.as_str() {
+            "png" => "image/png",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "bmp" => "image/bmp",
+            _ => "image/jpeg",
+        };
+        return Some((mime.to_string(), data));
+    }
+    None
+}
+
+fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<()> {    files.sort();
     let mut ts: Vec<TrackInfo> = Vec::with_capacity(files.len());
     for (i, f) in files.iter().enumerate() {
         match inspect(f, i as u32) {
@@ -925,9 +1010,9 @@ fn reel_from_tracks(folder_name: String, dir: String, ts: Vec<TrackInfo>) -> Ree
     let year = ts.iter().filter_map(|t| t.year).min();
     let duration_secs = ts.iter().map(|t| t.duration_secs).sum();
     let sample_rate = ts[0].sample_rate;
-    let bits = if ts[0].dsd_rate != 0 {
+    let bits = if let Some(rate) = ts[0].dsd_rate {
         // "DSD64" beats "176400/DSD": the family is the thing a person recognises
-        crate::dsd::dsd_family(ts[0].dsd_rate)
+        crate::dsd::dsd_family(rate)
     } else {
         ts[0].bit_depth.label().to_string()
     };
@@ -954,5 +1039,38 @@ fn reel_from_tracks(folder_name: String, dir: String, ts: Vec<TrackInfo>) -> Ree
         bits,
         codec,
         continuous,
+    }
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::cover;
+
+    /// A folder scan with a free-form name still becomes the album cover: rips rarely call it
+    /// "cover.jpg", and a missing embedded picture must not leave the sleeve empty.
+    #[test]
+    fn cover_falls_back_to_any_folder_image() {
+        let dir = std::env::temp_dir().join(format!("audioflow-cover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Artist - Album.jpg"), b"jpeg-bytes").unwrap();
+        let got = cover(&dir).expect("folder image");
+        assert_eq!(got.0, "image/jpeg");
+        assert_eq!(got.1, b"jpeg-bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A named cover wins over an unrelated, larger picture (a booklet scan).
+    #[test]
+    fn cover_prefers_a_named_cover() {
+        let dir = std::env::temp_dir().join(format!("audioflow-cover-named-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("booklet.png"), vec![0u8; 4096]).unwrap();
+        std::fs::write(dir.join("cover.jpg"), b"tiny-cover").unwrap();
+        let got = cover(&dir).expect("cover");
+        assert_eq!(got.0, "image/jpeg");
+        assert_eq!(got.1, b"tiny-cover");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

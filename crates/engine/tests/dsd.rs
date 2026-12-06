@@ -152,7 +152,7 @@ fn dsf_header_reads_as_dsd_not_pcm() {
     let planes = vec![vec![0xFFu8; 8 * 1024], vec![0x00u8; 8 * 1024]];
     write_dsf(&d.join("a.dsf"), 2_822_400, &planes, 4096);
     let t = library::inspect(&d.join("a.dsf"), 0).unwrap();
-    assert_eq!(t.dsd_rate, 2_822_400);
+    assert_eq!(t.dsd_rate, Some(2_822_400));
     // what the resampler is actually handed
     assert_eq!(t.sample_rate, 352_800, "bit rate / 8");
     assert_eq!(t.channels, 2);

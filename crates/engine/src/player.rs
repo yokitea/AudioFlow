@@ -611,23 +611,25 @@ impl Player {
             let (track, frame) = self.current_position();
             let reel = self.reel.clone();
             if !reel.is_empty() {
-                if let Err(e) = self
+                let result = self
                     .load_reel(&reel)
-                    .and_then(|_| self.seek_track(track, frame))
-                {
-                    // A device held by another player refuses hog mode. Losing playback over a
-                    // button that is only supposed to change how the device is opened would be
-                    // worse than the button not lighting: come back without it and still tell
-                    // the UI what happened.
-                    #[cfg(target_os = "macos")]
-                    if exclusive_changed && self.hog.is_none() {
+                    .and_then(|_| self.seek_track(track, frame));
+                // A device held by another player refuses hog mode. Losing playback over a
+                // button that is only supposed to change how the device is opened would be
+                // worse than the button not lighting: come back without it and still tell
+                // the UI what happened.
+                #[cfg(target_os = "macos")]
+                let result = match result {
+                    Err(e) if exclusive_changed && self.hog.is_none() => {
                         log::warn!("exclusive access refused ({e}); resuming without it");
                         self.config.exclusive = false;
                         self.load_reel(&reel)?;
                         self.seek_track(track, frame)?;
+                        Err(e)
                     }
-                    return Err(e);
-                }
+                    other => other,
+                };
+                result?;
             }
         }
         Ok(())

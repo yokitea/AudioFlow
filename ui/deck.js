@@ -157,10 +157,15 @@
     var lineSpeed = playing ? 34 : (state.transport === 'Seeking' ? 150 : 0);
     var p = state.total > 0 ? state.elapsed / state.total : 0;
     var rL = 64 - 34 * p, rR = 30 + 34 * p;
-    state.angleL += (lineSpeed / Math.max(12, rL)) * dt * 6;
-    state.angleR += (lineSpeed / Math.max(12, rR)) * dt * 6;
-    els.reelL.setAttribute('transform', 'rotate(' + (-state.angleL % 360).toFixed(2) + ' 96 95)');
-    els.reelR.setAttribute('transform', 'rotate(' + (-state.angleR % 360).toFixed(2) + ' 424 95)');
+    state.angleL += (lineSpeed / Math.max(12, rL)) * dt * 3;
+    state.angleR += (lineSpeed / Math.max(12, rR)) * dt * 3;
+    // `angle` is kept in radians because the angular speed is a physical ratio; SVG rotate()
+    // takes degrees, so convert once here. Without the 180/pi the reels crawled at ~2 degrees
+    // per second - visually "not spinning" - instead of a calm quarter turn per second.
+    var degL = state.angleL * 180 / Math.PI;
+    var degR = state.angleR * 180 / Math.PI;
+    els.reelL.setAttribute('transform', 'rotate(' + (-degL % 360).toFixed(2) + ' 96 95)');
+    els.reelR.setAttribute('transform', 'rotate(' + (-degR % 360).toFixed(2) + ' 424 95)');
     setReels(p);
 
     // meters

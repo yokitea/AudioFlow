@@ -33,6 +33,68 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > `-dev` GTK/WebKit di-download dan diekstrak ke sysroot lokal `/tmp/opencode/sysroot` dengan
 > `PKG_CONFIG_PATH` di-set ke sana. Installer `.deb`/`.rpm`/`.AppImage` belum dibangun di mesin ini.
 
+> **Update 6 Des 2026 (v0.1.1, branch `v0.1.1`)**: UI dirombak mengikuti mockup - console
+> OUTPUT/TRIM/GUARD/RING/APPLY pindah ke dalam tape bay di samping reel, knob Volume kuningan di ujung
+> baris transport, sleeve cover album di panel kanan, plate lebih rapat. Fitur dan perbaikan:
+>
+> - **Cover art**: `library::cover(dir)` membaca embedded picture dari file audio pertama, lalu
+>   fallback ke gambar apa pun di folder (nama berisi `cover`/`front`/`folder`/`album` diprioritaskan,
+>   lalu file terbesar). Command `cover_art(dir)` mengembalikan data URL; UI menampilkannya di sleeve
+>   dan menyembunyikan placeholder saat ada. On-demand, tidak ikut payload shelf.
+> - **MPRIS** (`crates/app/src/mpris.rs`, **Linux saja**): media keys, widget panel, dan lock screen.
+>   Metadata, PlaybackStatus, Play/Pause/PlayPause/Stop/Next/Previous/Seek/SetPosition, plus
+>   PropertiesChanged. `Req::NowPlaying` di `engine_thread.rs` mengisi datanya.
+> - **Auto-reverse** (tombol `REV`): saat reel habis, album berikutnya di shelf dimuat dan diputar.
+>   Ia hanya bereaksi pada transisi transport ke `Eof`, jadi menyalakan saklar setelah reel selesai
+>   tidak memulai apa pun.
+> - **Mode EXCL** (Linux): memilih PCM `hw:` langsung, melewati mixer ALSA. Tombol hanya menyala kalau
+>   device aktif memang `hw:`; device lain yang dipilih manual mematikannya.
+> - **Period device dipatok 1024 frame** (`DEVICE_PERIOD_FRAMES` di `device.rs`,
+>   `BufferSize::Fixed`): ALSA di mesin ini memberi buffer default 32768 frame ≈ 743 ms @44,1 kHz.
+>   Meter membaca saat audio masuk ALSA, jadi jarum bisa mendahului suara ~0,7 s, dan seek masih
+>   memutar audio lama dari buffer device. cpal memasang period = 1024 dan buffer = 2 period.
+> - Poll snapshot UI 16 ms (dari 33) dan filter jarum display 10 ms (dari 40); ballistics engine tetap
+>   VU asli (rise 20 ms, fall 300 ms).
+> - **Waveform scrub dicoba lalu dibuang** atas permintaan. Klik-to-seek dan tombol skip ±15 detik
+>   juga dibuang: playback linier, navigasi = prev/restart, next, klik track di daftar, dan `REV`.
+> - **Fix seek**: handler seek dulu menimpa tabel `starts[track]` dengan target seek, sehingga seek
+>   kedua dihitung relatif dari seek pertama (SetPosition 60 s mendarat di 106 s) dan identitas
+>   track nyangkut di track pertama. Sekarang yang dicatat adalah start asli track.
+> - **Fix satuan**: `DeckState.reel_rate` diganti `device_rate` (itu rate device, bukan rate file),
+>   dan klik scrub / tombol FF memakai source frames dari `TrackInfo`, bukan device frames.
+> - **Workaround crash WebKit + Mesa**: `WEBKIT_DISABLE_DMABUF_RENDERER=1` di-set di `run()` kalau
+>   belum ada. Dengan renderer DMA-BUF, menutup window di mesin ini selalu berakhir
+>   `free(): corrupted unsorted chunks` (terbukti juga tanpa playback sama sekali).
+>
+> ### v0.1.1 per platform: apa yang bisa dikerjakan di Windows / macOS
+>
+> Semua perubahan source ada di branch `v0.1.1`, tapi berikut ini **Linux-only** atau belum
+> diverifikasi di tempat lain. Urutan yang disarankan: Windows dulu (ekosistem Rust-nya lebih siap),
+> baru macOS.
+>
+> **Windows**
+> - Build/test: `cargo test -p audioflow-engine --release`, `cargo build -p audioflow-app`, lalu
+>   `cargo tauri build --ci --bundles msi,nsis`. Jebakan lama tetap: repo di `D:\AudioFlow`,
+>   `safe.directory`, dan endpoint F64.
+> - Cover art: ikut jalan, murni engine (tanpa D-Bus).
+> - Media keys: **belum ada**. Padanan MPRIS di Windows adalah SMTC (System Media Transport
+>   Controls) lewat crate `windows` (atau plugin Tauri yang membungkusnya). Jangan port `mpris.rs`;
+>   file itu di-`cfg(target_os = "linux")` dan `zbus` sekarang dependency Linux-only.
+> - Exclusive: tombol EXCL cuma berganti ke PCM `hw:` ALSA. Di Windows padanannya **WASAPI exclusive
+>   mode** - belum ada. Cek dulu apakah cpal WASAPI mendukung exclusive; kalau tidak, butuh backend
+>   sendiri. Kalau mode itu mengubah sampel, `PipelineFacts` wajib melaporkannya.
+> - `DEVICE_PERIOD_FRAMES` berlaku untuk semua platform (ia menulis `StreamConfig`), tapi baru
+>   terbukti di ALSA. Verifikasi apakah WASAPI menghargai `BufferSize::Fixed`; kalau tidak, abaikan
+>   khusus di platform itu (jangan hapus untuk Linux).
+>
+> **macOS**
+> - Build/test dan resep DMG masih sama seperti bagian di bawah.
+> - Cover art: ikut jalan.
+> - Media keys: padanannya `MPRemoteCommandCenter` + `MPNowPlayingInfoCenter` (belum ada).
+> - Exclusive: CoreAudio **hog mode** (belum ada).
+> - Workaround `WEBKIT_DISABLE_DMABUF_RENDERER` hanya untuk Linux (DMA-BUF itu jalur GTK); jangan
+>   dipasang di macOS.
+
 ## Konsep AF
 
 AudioFlow bukan jukebox, bukan playlist manager, dan bukan pengganti WinAmp/iTunes/Audirvana/Fidelia.

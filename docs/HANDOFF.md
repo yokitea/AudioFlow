@@ -125,9 +125,11 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > Itu batasan test lama, bukan regresi macOS.
 >
 > Artefak: `AudioFlow_0.1.1_x64.dmg` dan `AudioFlow_0.1.1_aarch64.dmg` dibangun lokal dari working
-> tree ini (arm64 cross-compile dari Intel), keduanya `hdiutil verify` VALID, ada di `dist/`. DMG
-> x64 di-mount dan app-nya dijalankan dari image: jendela 1180×820 muncul. arm64 tidak bisa diuji
-> di Intel.
+> tree ini (arm64 cross-compile dari Intel), keduanya `hdiutil verify` VALID, dan sudah di-upload ke
+> rilis `v0.1.1` (`gh release upload v0.1.1 ... --clobber`); salinannya ada di `dist/`. DMG x64
+> di-mount dan app-nya dijalankan dari image: jendela 1180×820 muncul. arm64 tidak bisa diuji di
+> Intel. Catatan: body rilis `v0.1.1` masih menyebut media keys/exclusive "Linux-only" karena
+> ditulis sebelum DMG macOS ini ada.
 
 ## Konsep AF
 

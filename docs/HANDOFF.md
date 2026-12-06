@@ -304,7 +304,7 @@ Script bash masih ada dan tetap dipakai di macOS/Linux:
 
 ```bash
 ./scripts/dev.sh                     # lib test engine lalu jalanin deck dari source
-./scripts/verify.sh                  # klaim di README dicek
+./scripts/verify.sh                  # klaim di README/DSP dicek
 cargo test --workspace --features audioflow-engine/output
 cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings
 npx --yes @tauri-apps/cli@2 build --bundles app,dmg   # installer macOS

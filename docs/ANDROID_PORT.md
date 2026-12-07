@@ -324,7 +324,7 @@ Status 7 Des 2026 - **slice pertama jalan di device**:
 | Media key headset fisik | ⏭️ di-skip - tidak ada headset Bluetooth di perangkat uji |
 | 192k/24 saat layar mati | ✅ 0 underrun pada uji 66 detik |
 | Cover art notifikasi | ✅ bytes -> `BitmapFactory` (inSampleSize) -> `MediaMetadata`; terlihat di lock screen (15:05) bersama tombol prev/pause/next |
-| ANR | ✅ tidak ada |
+| ANR | ✅ tidak ada di uji awal; ⚠️ lalu muncul di build release karena poller metadata jalan di main thread. Sudah dipindah ke `HandlerThread` sendiri (`af-media-poll`) - JNI `requestNowPlaying` menunggu engine sampai 1 dtk dan cover pertama membaca file SAF, jadi tidak boleh di main thread. |
 
 Arsitektur: Rust tetap pemilik `Player`. Kotlin memegang lifecycle Android dan memanggil
 `MediaBridge.requestNowPlaying()` tiap 1 detik; Rust menjawab dengan `MediaBridge.onNowPlaying(json)`

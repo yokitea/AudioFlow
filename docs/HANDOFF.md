@@ -229,6 +229,9 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > - Bluetooth output HP -> komputer jalan (dites pemilik), tapi headset Bluetooth tidak tersedia
 >   untuk uji media key fisik.
 > - USB DAC belum diuji (tidak ada perangkatnya).
+> - ANR di build release: poller metadata `PlaybackService` berjalan di main thread, lalu memanggil JNI
+>   `requestNowPlaying` (menunggu engine sampai 1 dtk) dan cover art pertama (membaca file audio lewat
+>   SAF). Dipindah ke `HandlerThread` sendiri. Release APK di rilis diganti setelah fix ini.
 >
 > **Update 7 Des 2026 (Android, Fase 7 - packaging)**: release APK sudah ditandatangani dan
 > di-upload ke rilis `v0.1.1` sebagai `AudioFlow_0.1.1_arm64.apk` (13 MB, `apksigner verify`

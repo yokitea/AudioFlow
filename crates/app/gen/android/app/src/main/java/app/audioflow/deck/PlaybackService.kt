@@ -17,6 +17,7 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
@@ -46,6 +47,10 @@ class PlaybackService : Service() {
     private lateinit var audioManager: AudioManager
     private lateinit var notifier: NotificationManager
     private val handler = Handler(Looper.getMainLooper())
+    // The metadata poll crosses JNI (and the first cover read walks SAF), so it
+    // must never run on the main thread: that was an ANR waiting to happen.
+    private val pollThread = HandlerThread("af-media-poll").apply { start() }
+    private val pollHandler = Handler(pollThread.looper)
     private var focusRequest: AudioFocusRequest? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var playing = false
@@ -61,7 +66,7 @@ class PlaybackService : Service() {
     private val poller = object : Runnable {
         override fun run() {
             MediaBridge.requestNowPlaying()
-            handler.postDelayed(this, 1000)
+            pollHandler.postDelayed(this, 1000)
         }
     }
 
@@ -98,8 +103,8 @@ class PlaybackService : Service() {
         }
         startForeground(NOTIF_ID, buildNotification())
         requestFocus()
-        handler.removeCallbacks(poller)
-        handler.post(poller)
+        pollHandler.removeCallbacks(poller)
+        pollHandler.post(poller)
         // The engine thread lives in this process; a restarted service without it
         // could only show a dead notification.
         return START_NOT_STICKY
@@ -109,7 +114,8 @@ class PlaybackService : Service() {
 
     override fun onDestroy() {
         Log.i(TAG, "service destroyed")
-        handler.removeCallbacks(poller)
+        pollHandler.removeCallbacks(poller)
+        pollThread.quitSafely()
         session.isActive = false
         session.release()
         abandonFocus()

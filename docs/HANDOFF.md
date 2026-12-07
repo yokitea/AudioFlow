@@ -150,6 +150,17 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > harus dilakukan di Fase 6. Catatan build: `libaaudio.so` baru ada di NDK sysroot API >= 26,
 > jadi linker wajib `aarch64-linux-android31-clang` (bukan `clang` biasa / API 21). Keputusan:
 > **go** ke Fase 2.
+>
+> **Update 7 Des 2026 (Android, Fase 2)**: scaffold Tauri mobile ada di `crates/app/gen/android`.
+> APK universal debug `app-universal-debug.apk` ter-build; manifest `0.1.1`/`10101`/`minSdk 31`,
+> `libaudioflow_app.so` termuat di device, log `AudioFlow 0.1.1 — engine thread up`, dan UI deck
+> tampil. `app_info.platform` = `android`. Jebakan baru: (1) `pick_folders` tidak ada di dialog
+> plugin Android, jadi `pick_album_folders` di-gate desktop dan stub mobile jujur sampai SAF Fase 3;
+> (2) wrapper `ln` harus menangani `ln -n -s -f` (fallback `cp` mengambil dua operand terakhir)
+> supaya Tauri bisa menaruh `.so` di `jniLibs` atas exFAT; (3) scaffold memakai compileSdk 37,
+> diturunkan ke 36 karena SDK mesin ini hanya punya `android-36`; (4) port lama `0.1.0`/`1000`
+> dengan signature debug berbeda masih terpasang di device, jadi `adb install -r` ditolak - uninstall
+> dulu. Ini mengubah cara uji upgrade di Fase 7.
 
 ## Konsep AF
 

@@ -22,6 +22,7 @@ mod now_playing;
 use engine_thread::{EngineHandle, EngineProxy, Req, Resp};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
+#[cfg(desktop)]
 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Manager, State};
 
@@ -155,6 +156,7 @@ async fn default_library() -> Option<String> {
 /// plugin's injected script to survive the page CSP, and when it does not, the button silently does
 /// nothing — which is exactly what "Add albums…" did when the app was started as a bare binary
 /// instead of a bundle. A command cannot fail that quietly: the error reaches the deck's toast.
+#[cfg(desktop)]
 #[tauri::command]
 async fn pick_album_folders(app: AppHandle) -> Result<Vec<String>, String> {
     use tauri_plugin_dialog::{DialogExt, FilePath};
@@ -174,6 +176,14 @@ async fn pick_album_folders(app: AppHandle) -> Result<Vec<String>, String> {
             let _ = tx.send(v);
         });
     rx.await.map_err(|e| format!("picker closed: {e}"))
+}
+
+/// Android gets its folder picker from SAF in Fase 3. Until then keep the command
+/// present so the shared UI can call it and show an honest error instead of crashing.
+#[cfg(mobile)]
+#[tauri::command]
+async fn pick_album_folders(_app: AppHandle) -> Result<Vec<String>, String> {
+    Err("SAF folder picker belum tersedia (Android Fase 3)".to_string())
 }
 
 #[tauri::command]
@@ -302,16 +312,11 @@ fn webview_env_workarounds() {
 #[cfg(not(target_os = "linux"))]
 fn webview_env_workarounds() {}
 
-pub fn run() {
-    webview_env_workarounds();
-    env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("warn,audioflow=info,audioflow_engine=info"),
-    )
-    .init();
-
+#[cfg(desktop)]
+fn app_builder() -> tauri::Builder<tauri::Wry> {
     // One top-level menu and no File/Edit/View/Window/Help: the deck has no text editing,
     // no documents and no windows to manage, so those menus only get in the way.
-    let builder = tauri::Builder::default().menu(|app| {
+    tauri::Builder::default().menu(|app| {
         let about = PredefinedMenuItem::about(app, Some("About AudioFlow"), None)?;
         let hide = PredefinedMenuItem::hide(app, None)?;
         let hide_others = PredefinedMenuItem::hide_others(app, None)?;
@@ -325,7 +330,24 @@ pub fn run() {
             &[&about, &hide, &hide_others, &show_all, &sep, &quit],
         )?;
         Menu::with_items(app, &[&app_menu])
-    });
+    })
+}
+
+#[cfg(mobile)]
+fn app_builder() -> tauri::Builder<tauri::Wry> {
+    // Native menus and window controls have no mobile equivalent; the deck is all webview.
+    tauri::Builder::default()
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    webview_env_workarounds();
+    env_logger::Builder::from_env(
+        env_logger::Env::default().default_filter_or("warn,audioflow=info,audioflow_engine=info"),
+    )
+    .init();
+
+    let builder = app_builder();
     builder
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState {

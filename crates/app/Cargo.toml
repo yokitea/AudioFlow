@@ -8,6 +8,9 @@ description = "AudioFlow: retro tape deck with bit-transparent gapless playback 
 [lib]
 name = "audioflow_app"
 path = "src/lib.rs"
+# Android needs a staticlib for the Tauri Gradle build; cdylib/rlib keep the
+# desktop crate importable and testable.
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

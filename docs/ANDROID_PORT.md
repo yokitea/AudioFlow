@@ -207,12 +207,36 @@ membuktikan channel mapping di callback, bukan suara akustik. Uji dengar dan mat
 headset/Bluetooth/USB DAC + I16 tetap masuk Fase 6. Catatan linker: `libaaudio.so` baru ada di
 NDK sysroot API >= 26, jadi wrapper `aarch64-linux-android31-clang` wajib dipakai.
 
-### Fase 2 - Scaffold Tauri mobile (1-2 hari)
+### Fase 2 - Scaffold Tauri mobile - **SELESAI (7 Des 2026)**
 
 - `crate-type = ["staticlib", "cdylib", "rlib"]`, `#[cfg_attr(mobile, tauri::mobile_entry_point)]`
   di `run()`, menu native digate `#[cfg(desktop)]`, `main.rs` tetap wrapper desktop.
 - `cargo tauri android init --ci`, `minSdk 31` di `tauri.conf.json` dan Gradle, icon adaptive.
 - **DoD:** APK debug ter-build dan UI deck tampil di emulator.
+
+Hasil aktual:
+
+| Gate | Hasil |
+| --- | --- |
+| `cargo fmt --all --check`, `cargo check -p audioflow-app` (host) | hijau |
+| `cargo tauri android init --ci` | `crates/app/gen/android` ter-generate |
+| `cargo tauri android build --debug --apk -t aarch64 --ci` | `app-universal-debug.apk` |
+| Manifest APK | `versionName 0.1.1`, `versionCode 10101`, `minSdk 31`, `targetSdk 36` |
+| Device Redmi / Android 13 | `libaudioflow_app.so` termuat, log `AudioFlow 0.1.1 — engine thread up`, UI deck tampil |
+| `app_info.platform` | `android` (`std::env::consts::OS`) |
+
+Perbaikan yang muncul saat build:
+
+- `pick_folders` tidak ada di `tauri-plugin-dialog` Android → command `pick_album_folders` di-gate
+  `#[cfg(desktop)]`; stub `#[cfg(mobile)]` mengembalikan error jujur sampai SAF masuk Fase 3.
+- Wrapper `ln` di `~/.local/bin/ln` diperbaiki untuk argumen `ln -n -s -f`: fallback `cp` kini
+  mengambil dua operand terakhir. Tanpa ini Tauri gagal men-symlink `.so` ke `jniLibs` di exFAT.
+- `compileSdk`/`targetSdk` scaffold diturunkan 37 → 36 (SDK ini punya `android-36`, bukan `android-37`).
+
+Catatan upgrade: device masih punya port lama `app.audioflow.deck` (`versionCode 1000`,
+`versionName 0.1.0`, signature debug berbeda). `adb install -r` ditolak; harus uninstall dulu.
+Ini harus diingat saat uji upgrade di Fase 7. Layout HP (header tabrakan status bar, area kosong)
+diserahkan ke Fase 5.
 
 ### Fase 3 - SAF + shelf + cover art (3-4 hari)
 

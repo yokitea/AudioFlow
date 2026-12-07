@@ -36,6 +36,7 @@ fn docs(tree: &str) -> Result<Vec<SafDoc>, String> {
 /// `dir` set to the composite key so `cover_art` can find the documents again.
 pub fn reels_for_tree(tree: &str) -> Result<Vec<Reel>, String> {
     let all = docs(tree)?;
+    log::info!("SAF scan {tree}: {} documents", all.len());
     let mut groups: Vec<(String, String, Vec<&SafDoc>)> = Vec::new();
     let mut index: HashMap<String, usize> = HashMap::new();
     for doc in all.iter().filter(|d| !d.dir) {
@@ -54,8 +55,16 @@ pub fn reels_for_tree(tree: &str) -> Result<Vec<Reel>, String> {
     let mut out = Vec::new();
     for (parent, folder, files) in groups {
         let paths: Vec<String> = files.iter().map(|d| d.uri.clone()).collect();
+        log::info!("SAF album {folder}: {} candidate files", paths.len());
+        if let Some(first) = paths.first() {
+            match audioflow_engine::source::open(first) {
+                Ok(_) => log::info!("SAF open ok: {first}"),
+                Err(e) => log::error!("SAF open failed: {first}: {e}"),
+            }
+        }
         let built = audioflow_engine::album_from_paths(paths, folder.clone())
             .map_err(|e| format!("{tree}: {e}"))?;
+        log::info!("SAF album {folder}: {} reel(s)", built.len());
         for mut reel in built {
             reel.dir = key(tree, &parent);
             out.push(reel);

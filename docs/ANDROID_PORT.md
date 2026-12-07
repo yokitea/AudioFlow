@@ -252,6 +252,33 @@ diserahkan ke Fase 5.
   per reel, dipakai sleeve UI dan notifikasi.
 - **DoD:** pilih folder -> putar -> force-close -> buka lagi: shelf utuh; reboot: utuh; cover tampil.
 
+Status 7 Des 2026 - **kode selesai, verifikasi device sebagian**:
+
+| Item | Status |
+| --- | --- |
+| Picker SAF + persistable grant | ✅ terbuka, `persisted permission` di log |
+| Tree walker (DocumentsContract) | ✅ 12/14/13 dokumen untuk Dream Express 1/4/3 |
+| Opener `content://` (detachFd + offset/length) | ✅ `SAF open ok` untuk FLAC |
+| Reel dari SAF | ✅ `1 reel(s)` per album, shelf menampilkan 3 album |
+| Shelf saat startup (grant masih ada) | ✅ scan otomatis setelah relaunch |
+| Playback dari SAF | ⏳ belum diuji di device |
+| Cover art SAF | ⏳ belum diuji (album uji belum punya cover) |
+| Force-close/reboot | ⏳ belum diuji penuh |
+
+Temuan penting saat implementasi:
+
+- `crate-type` app sudah `staticlib,cdylib,rlib`; JNI Rust memakai `jni 0.22` dengan signature
+  typed (`jni_str!`/`jni_sig!`).
+- Class aplikasi **tidak bisa** di-resolve dari thread native (`FindClass`, TCCL, bahkan
+  `LoaderContext::FromObject` gagal). Solusinya: Kotlin menyerahkan instance `SafBridge` lewat
+  native method `registerBridge`, lalu Rust memanggil method static-nya lewat `get_object_class`.
+- `@JvmStatic` membuat method Kotlin **static-only**; `call_method` pada instance akan gagal.
+- `takePersistableUriPermission` hanya menerima flag READ/WRITE (`0x3`), **bukan**
+  READ|PERSISTABLE (`0x41`) - flag salah ini yang membuat app crash setelah folder dipilih.
+- `AssetFileDescriptor.detachFd()` tidak ada; fd diambil dari `parcelFileDescriptor.detachFd()`.
+- `adb shell input` ditolak di device ini (`INJECT_EVENTS`), jadi langkah yang butuh tap harus
+  manual.
+
 ### Fase 4 - Playback lifecycle (3-5 hari, terberat)
 
 - `PlaybackService.kt`: foreground service `mediaPlayback`, `MediaSession`, notifikasi dengan

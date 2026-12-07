@@ -11,12 +11,17 @@ use std::sync::Mutex;
 
 use audioflow_engine::source::ReadSeek;
 use jni::errors::{Error as JError, Result as JResult};
-use jni::objects::{JObject, JString};
-use jni::sys::{jint, jlong, jobject};
+use jni::objects::{JClass, JObject, JString};
+use jni::sys::{jint, jobject};
 use jni::{jni_sig, jni_str, Env, EnvUnowned, JavaVM};
 use tokio::sync::oneshot;
 
 static TREE_PICK: Mutex<Option<oneshot::Sender<String>>> = Mutex::new(None);
+/// Global ref to the Kotlin `SafBridge` object, handed over at registration.
+/// Calling methods on it avoids resolving app classes from a native thread,
+/// which `FindClass` and the context class loader both fail to do.
+/// Stored as `usize` because a raw `jobject` pointer is not `Send`.
+static BRIDGE: Mutex<Option<usize>> = Mutex::new(None);
 
 fn io_err(e: JError) -> io::Error {
     io::Error::new(io::ErrorKind::Other, e)
@@ -47,12 +52,6 @@ fn attach<T>(f: impl FnOnce(&mut Env<'_>) -> JResult<T>) -> io::Result<T> {
     vm.attach_current_thread(f).map_err(io_err)
 }
 
-fn context_object<'local>(env: &mut Env<'local>) -> JObject<'local> {
-    let raw = ndk_context::android_context().context() as jobject;
-    // SAFETY: the Context global ref was created by the Android runtime.
-    unsafe { JObject::from_raw(env, raw) }
-}
-
 /// Install the opener before any engine thread starts. Desktop keeps the default.
 pub fn install() {
     audioflow_engine::source::set_opener(open);
@@ -77,58 +76,31 @@ pub fn open(path: &str) -> io::Result<Box<dyn ReadSeek>> {
 
 fn open_fd(uri: &str) -> io::Result<(i32, u64, Option<u64>)> {
     attach(|env| {
+        let cls = bridge_class(env)?;
         let uri_str = env.new_string(uri)?;
-        let uri_class = env.find_class(jni_str!("android/net/Uri"))?;
-        let uri_obj = env
+        let obj = env
             .call_static_method(
-                uri_class,
-                jni_str!("parse"),
-                jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
+                cls,
+                jni_str!("openFd"),
+                jni_sig!("(Ljava/lang/String;)[J"),
                 &[(&uri_str).into()],
             )?
             .l()?;
         jcheck(env)?;
-
-        let ctx = context_object(env);
-        let resolver = env
-            .call_method(
-                &ctx,
-                jni_str!("getContentResolver"),
-                jni_sig!("()Landroid/content/ContentResolver;"),
-                &[],
-            )?
-            .l()?;
+        if obj.is_null() {
+            return Err(JError::NullPtr("SafBridge.openFd returned null"));
+        }
+        let arr = unsafe { jni::objects::JLongArray::from_raw(env, obj.into_raw()) };
+        let mut values = [0i64; 3];
+        arr.get_region(env, 0, &mut values)?;
         jcheck(env)?;
-
-        let mode = env.new_string("r")?;
-        let afd = env
-            .call_method(
-                &resolver,
-                jni_str!("openFileDescriptor"),
-                jni_sig!("(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/res/AssetFileDescriptor;"),
-                &[(&uri_obj).into(), (&mode).into()],
-            )?
-            .l()?;
-        jcheck(env)?;
-
-        let fd: jint = env
-            .call_method(&afd, jni_str!("detachFd"), jni_sig!("()I"), &[])?
-            .i()?;
-        let start: jlong = env
-            .call_method(&afd, jni_str!("getStartOffset"), jni_sig!("()J"), &[])?
-            .j()?;
-        let raw_len: jlong = env
-            .call_method(&afd, jni_str!("getLength"), jni_sig!("()J"), &[])?
-            .j()?;
-        jcheck(env)?;
-
         Ok((
-            fd,
-            start.max(0) as u64,
-            if raw_len < 0 {
+            values[0] as i32,
+            values[1].max(0) as u64,
+            if values[2] < 0 {
                 None
             } else {
-                Some(raw_len as u64)
+                Some(values[2] as u64)
             },
         ))
     })
@@ -182,20 +154,57 @@ impl Seek for SafReader {
     }
 }
 
+fn bridge_object<'local>(env: &mut Env<'local>) -> JResult<JObject<'local>> {
+    let raw = *BRIDGE.lock().unwrap();
+    match raw {
+        // SAFETY: this is a global reference owned by the Kotlin singleton.
+        Some(r) => Ok(unsafe { JObject::from_raw(env, r as jobject) }),
+        None => Err(JError::NullPtr("SafBridge is not registered")),
+    }
+}
+
+/// The Kotlin methods carry `@JvmStatic`, so they are static on this class.
+fn bridge_class<'local>(env: &mut Env<'local>) -> JResult<JClass<'local>> {
+    let bridge = bridge_object(env)?;
+    env.get_object_class(&bridge)
+}
+
+/// Kotlin hands over its `SafBridge` singleton once the Activity exists.
+#[no_mangle]
+pub extern "system" fn Java_app_audioflow_deck_SafBridge_registerBridge<'local>(
+    mut unowned: EnvUnowned<'local>,
+    _class: JObject<'local>,
+    bridge: JObject<'local>,
+) {
+    use jni::errors::ThrowRuntimeExAndDefault;
+
+    let outcome = unowned.with_env(|env| -> JResult<()> {
+        let global = env.new_global_ref(&bridge)?;
+        *BRIDGE.lock().unwrap() = Some(global.into_raw() as usize);
+        Ok(())
+    });
+    let _: () = outcome.resolve::<ThrowRuntimeExAndDefault>();
+}
+
 pub fn pick_tree() -> io::Result<()> {
-    attach(|env| {
-        let cls = env.find_class(jni_str!("app/audioflow/deck/SafBridge"))?;
-        env.call_static_method(cls, jni_str!("pickTree"), jni_sig!("()V"), &[])?;
+    let result = attach(|env| {
+        let bridge = bridge_class(env)?;
+        env.call_static_method(bridge, jni_str!("pickTree"), jni_sig!("()V"), &[])?;
         jcheck(env)
-    })
+    });
+    match &result {
+        Ok(()) => log::info!("SAF: pickTree requested"),
+        Err(e) => log::error!("SAF: pickTree failed: {e}"),
+    }
+    result
 }
 
 pub fn has_permission(uri: &str) -> io::Result<bool> {
     attach(|env| {
-        let cls = env.find_class(jni_str!("app/audioflow/deck/SafBridge"))?;
+        let bridge = bridge_class(env)?;
         let s = env.new_string(uri)?;
         let ok = env.call_static_method(
-            cls,
+            bridge,
             jni_str!("hasPermission"),
             jni_sig!("(Ljava/lang/String;)Z"),
             &[(&s).into()],
@@ -208,11 +217,11 @@ pub fn has_permission(uri: &str) -> io::Result<bool> {
 /// Recursive document list as JSON: `uri`, `name`, `parent`, `size`, `mime`, `dir`.
 pub fn list_tree(uri: &str) -> io::Result<String> {
     attach(|env| {
-        let cls = env.find_class(jni_str!("app/audioflow/deck/SafBridge"))?;
+        let bridge = bridge_class(env)?;
         let s = env.new_string(uri)?;
         let obj = env
             .call_static_method(
-                cls,
+                bridge,
                 jni_str!("listTree"),
                 jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
                 &[(&s).into()],
@@ -265,7 +274,3 @@ pub extern "system" fn Java_app_audioflow_deck_SafBridge_onTreePicked<'local>(
 pub fn arm_pick(tx: oneshot::Sender<String>) {
     *TREE_PICK.lock().unwrap() = Some(tx);
 }
-
-/// Avoid an unused import warning on platforms where jlong is only used in a struct field.
-#[allow(dead_code)]
-fn _jlong(_x: jlong) {}

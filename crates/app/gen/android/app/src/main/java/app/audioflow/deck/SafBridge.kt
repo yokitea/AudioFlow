@@ -3,6 +3,7 @@ package app.audioflow.deck
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,28 +15,70 @@ object SafBridge {
     private var activity: ComponentActivity? = null
     private var launcher: ActivityResultLauncher<Uri?>? = null
 
+    private const val TAG = "AFSaf"
+
     fun register(act: ComponentActivity) {
         activity = act
         launcher =
             act.registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+                Log.i(TAG, "tree picked: $uri")
                 if (uri != null) {
+                    // Only the read/write mode flags are accepted here; the
+                    // PERSISTABLE flag belongs to the returned Intent, not this call.
                     val flags =
                         Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                     try {
                         act.contentResolver.takePersistableUriPermission(uri, flags)
-                    } catch (e: SecurityException) {
+                        Log.i(TAG, "persisted permission for $uri")
+                    } catch (e: Exception) {
                         // Some providers do not persist grants; the session still works.
+                        Log.w(TAG, "persist permission failed: ${e.message}")
                     }
                 }
                 onTreePicked(uri?.toString())
             }
+        Log.i(TAG, "registered: launcher=${launcher != null}")
+        registerBridge(this)
     }
+
+    /** Hands this singleton to Rust; it calls back through a stored global ref. */
+    @JvmStatic external fun registerBridge(bridge: Any)
 
     /** Called over JNI from a Rust command; launching a picker must happen on the UI thread. */
     @JvmStatic
     fun pickTree() {
-        activity?.runOnUiThread { launcher?.launch(null) }
+        Log.i(TAG, "pickTree called: activity=${activity != null} launcher=${launcher != null}")
+        activity?.runOnUiThread {
+            if (launcher == null) {
+                Log.e(TAG, "picker launcher is null")
+            } else {
+                launcher?.launch(null)
+            }
+        }
+    }
+
+    /**
+     * Opens a document and transfers ownership of the fd to Rust.
+     * Returns [fd, startOffset, length] (length -1 = unknown), or null on failure.
+     */
+    @JvmStatic
+    fun openFd(uriString: String): LongArray? {
+        val act = activity ?: return null
+        return try {
+            // AssetFileDescriptor carries startOffset/length; a plain
+            // ParcelFileDescriptor does not.
+            val afd = act.contentResolver.openAssetFileDescriptor(Uri.parse(uriString), "r")
+                ?: return null
+            val start = afd.startOffset
+            val length = afd.length
+            val fd = afd.parcelFileDescriptor.detachFd()
+            afd.close()
+            longArrayOf(fd.toLong(), start, length)
+        } catch (e: Exception) {
+            Log.e(TAG, "openFd failed for $uriString: ${e.message}")
+            null
+        }
     }
 
     @JvmStatic

@@ -134,17 +134,19 @@ impl DsdStream {
         }
     }
 
-    /// DSF layout, all little-endian:
+    /// DSF layout, all little-endian (Sony's DSF spec):
     ///
     /// ```text
-    ///  0  "DSD "  size=28  version(4) file_size(8) audio_data_offset(8)
-    /// 32  "fmt "  size     version(4) sample_freq(4) channels(4) mapping(4) sample_block_size(4)
-    /// ... "DSD "(metadata) "Seek"  "data" size chunks_per_file(4) blocks_per_chunk(4)
-    ///                                    dsd_data_size_per_channel(4) unused(4) <payload>
+    ///  0  "DSD "  size=28  file_size(8) metadata_offset(8)
+    /// 28  "fmt "  size=52  version(4) format_id(4) channel_type(4) channels(4)
+    ///                      sample_freq(4) bits_per_sample(4) sample_count(8)
+    ///                      block_size(4) reserved(4)
+    /// ... "data"  size     <payload>
     /// ```
     ///
-    /// `sample_freq` is the DSD bit rate divided by 8 (352 800 for DSD64) and
-    /// `sample_block_size` is in *bits* per channel, so the byte count is `/ 8`.
+    /// `sample_freq` is the DSD bit rate itself (2 822 400 for DSD64).
+    /// `block_size` is in bytes per channel per block. `sample_count` is bits
+    /// per channel; the data chunk's payload size is the exact authority.
     fn open_dsf(mut f: Box<dyn ReadSeek>, path: &Path, file_len: u64) -> Result<Self> {
         let mut head = [0u8; 32];
         f.seek(SeekFrom::Start(0))?;
@@ -157,14 +159,15 @@ impl DsdStream {
             )));
         }
         let top_size = le64(&head[4..12]);
-        // chunks start after the id and size fields of the first chunk
-        let mut pos = 4 + top_size;
+        // DSF chunk sizes include the id and size fields themselves.
+        let mut pos = top_size;
         let mut hdr = [0u8; 12];
         let mut rate = 0u32;
         let mut channels = 0usize;
         let mut block_bytes = 0usize;
         let mut data = 0u64;
-        let mut bits = 0u64;
+        let mut data_size = 0u64;
+        let mut sample_bits = 0u64;
         for _ in 0..24 {
             f.seek(SeekFrom::Start(pos))?;
             if f.read(&mut hdr).unwrap_or(0) < 8 {
@@ -173,41 +176,33 @@ impl DsdStream {
             let size = le64(&hdr[4..12]);
             match &hdr[0..4] {
                 b"fmt " => {
-                    let mut b = [0u8; 20];
-                    f.read_exact(&mut b)?;
-                    let sf = le32(&b[4..8]);
-                    if sf == 0 || !sf.is_multiple_of(8) {
+                    // The chunk size includes its own id and size fields.
+                    let body = size.saturating_sub(12).min(40);
+                    if body < 36 {
                         return Err(EngineError::Unsupported(format!(
-                            "{}: DSF sample frequency field {sf} is not 8x a PCM rate",
+                            "{}: DSF fmt chunk is only {body} bytes",
                             path.display()
                         )));
                     }
-                    rate = sf * 8;
-                    channels = le32(&b[8..12]) as usize;
-                    block_bytes = le32(&b[16..20]) as usize / 8;
+                    let mut b = [0u8; 40];
+                    f.read_exact(&mut b[..body as usize])?;
+                    let sf = le32(&b[16..20]);
+                    if sf == 0 {
+                        return Err(EngineError::Unsupported(format!(
+                            "{}: DSF sample frequency field is zero",
+                            path.display()
+                        )));
+                    }
+                    rate = sf;
+                    channels = le32(&b[12..16]) as usize;
+                    // Bytes per channel per block, not bits.
+                    block_bytes = le32(&b[32..36]) as usize;
+                    sample_bits = le64(&b[24..32]);
                 }
                 b"data" => {
-                    let mut d = [0u8; 16];
-                    f.read_exact(&mut d)?;
-                    let blocks_per_chunk = le32(&d[4..8]) as u64;
-                    let bytes_per_channel = le32(&d[8..12]) as u64;
-                    // A field that exceeds the file is a sign the chunk ids were misaligned — e.g.
-                    // a writer that emitted "data " with its padding space, which shifts everything
-                    // by a byte. Refuse rather than report a 20-hour album.
-                    if file_len > 0 && bytes_per_channel > file_len {
-                        return Err(EngineError::Unsupported(format!(
-                            "{}: DSF data chunk claims {bytes_per_channel} bytes per channel in a {file_len} byte file",
-                            path.display()
-                        )));
-                    }
-                    if bytes_per_channel == 0 || blocks_per_chunk == 0 {
-                        return Err(EngineError::Unsupported(format!(
-                            "{}: DSF data chunk declares no blocks",
-                            path.display()
-                        )));
-                    }
-                    data = pos + 12 + 16;
-                    bits = bytes_per_channel * 8;
+                    // The data chunk has no body fields: payload starts right after id+size.
+                    data_size = size.saturating_sub(12);
+                    data = pos + 12;
                 }
                 _ => {}
             }
@@ -217,8 +212,21 @@ impl DsdStream {
             if !(8..=(1u64 << 48)).contains(&size) {
                 break;
             }
-            // DSF chunk sizes count their own size field, so the next id is 4 + size on
-            pos += 4 + size;
+            pos += size;
+        }
+        let bytes_per_channel = data_size / channels.max(1) as u64;
+        let bits = if bytes_per_channel > 0 {
+            bytes_per_channel * 8
+        } else {
+            sample_bits
+        };
+        // A field that exceeds the file is a sign the chunk ids were misaligned - e.g. a writer
+        // that emitted "data " with its padding space, which shifts everything by a byte.
+        if file_len > 0 && data_size > file_len {
+            return Err(EngineError::Unsupported(format!(
+                "{}: DSF data chunk claims {data_size} bytes in a {file_len} byte file",
+                path.display()
+            )));
         }
         if !matches!(rate, DSD64 | DSD128 | DSD256 | DSD512) {
             return Err(EngineError::Unsupported(format!(

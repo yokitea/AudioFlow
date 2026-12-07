@@ -49,30 +49,27 @@ fn write_dsf(path: &Path, dsd_hz: u32, planes: &[Vec<u8>], block_bits: u32) {
             payload.extend(std::iter::repeat_n(0x55u8, pad));
         }
     }
-    let fmt_body_len = 20u64;
-    let data_body = 16u64 + payload.len() as u64;
     let mut f = fs::File::create(path).unwrap();
-    // "DSD " chunk
+    // "DSD " chunk (28 bytes total: id + size + 16 body)
     f.write_all(b"DSD ").unwrap();
     f.write_all(&u64le(28)).unwrap();
-    f.write_all(&u32le(0)).unwrap(); // version
     f.write_all(&u64le(0)).unwrap(); // file_size (not read)
-    f.write_all(&u64le(0)).unwrap(); // audio_data_offset (not read)
-                                     // "fmt "
+    f.write_all(&u64le(0)).unwrap(); // metadata_offset (not read)
+                                     // "fmt " chunk (52 bytes total, 40-byte body, per the DSF spec)
     f.write_all(b"fmt ").unwrap();
-    f.write_all(&u64le(8 + fmt_body_len)).unwrap();
-    f.write_all(&u32le(0)).unwrap(); // version
-    f.write_all(&u32le(dsd_hz / 8)).unwrap();
+    f.write_all(&u64le(52)).unwrap();
+    f.write_all(&u32le(1)).unwrap(); // format version
+    f.write_all(&u32le(0)).unwrap(); // format id: DSD raw
+    f.write_all(&u32le(2)).unwrap(); // channel type: stereo
     f.write_all(&u32le(ch as u32)).unwrap();
-    f.write_all(&u32le(1)).unwrap(); // channel_mapping: stereo
-    f.write_all(&u32le(block_bits)).unwrap();
-    // "data"
+    f.write_all(&u32le(dsd_hz)).unwrap();
+    f.write_all(&u32le(1)).unwrap(); // bits per sample
+    f.write_all(&u64le(bytes_per_channel as u64 * 8)).unwrap();
+    f.write_all(&u32le(block_bytes as u32)).unwrap();
+    f.write_all(&u32le(0)).unwrap(); // reserved
+                                     // "data" chunk: no body fields, just the payload
     f.write_all(b"data").unwrap();
-    f.write_all(&u64le(8 + data_body)).unwrap();
-    f.write_all(&u32le(1)).unwrap(); // chunks_per_file
-    f.write_all(&u32le(blocks as u32)).unwrap();
-    f.write_all(&u32le(bytes_per_channel as u32)).unwrap();
-    f.write_all(&u32le(0)).unwrap();
+    f.write_all(&u64le(12 + payload.len() as u64)).unwrap();
     f.write_all(&payload).unwrap();
 }
 

@@ -68,46 +68,47 @@ Jangan daur ulang template Gradle lama; versi Tauri/Gradle sudah bergerak.
 
 ### Linux (mesin utama - Ubuntu 26.04.1 LTS, x86_64)
 
-Status dicek 7 Des 2026 secara read-only. Ini fakta mesin, bukan asumsi:
+Status awal dicek 7 Des 2026 secara read-only; perbaikan environment sudah diterapkan hari yang
+sama. Ini fakta mesin terkini:
 
 | Item | Status | Catatan |
 | --- | --- | --- |
 | OS | OK | Ubuntu 26.04.1 LTS (Resolute Raccoon), x86_64 |
 | Android SDK | OK | `ANDROID_HOME=ANDROID_SDK_ROOT=/home/scanflow/Android/Sdk`; platform 35/36/37, build-tools 35/36/37 |
-| NDK | perlu dipin | `android-ndk-r30-beta3`; tetap target stable r28+ (16 KB page size) - jangan bergantung pada beta |
+| NDK | **OK (fixed)** | `30.0.16248370` (r30 stable) aktif; NDK beta lama masih ada di disk dan bisa dihapus |
 | Rust targets | OK | `aarch64-linux-android` dan `x86_64-linux-android` sudah terpasang |
-| JDK | **BLOCKER** | `JAVA_HOME` unset; `java` di PATH = OpenJDK 25; `javac` tidak ada. Gradle butuh JDK 21, bukan JRE |
-| `sdkmanager` / `apksigner` / `zipalign` | **BLOCKER** | ada di SDK tapi tidak ada di PATH |
-| `CARGO_TARGET_DIR` | **BLOCKER** | unset; `target/` di repo exFAT sudah 19 GB |
-| Wrapper `ln` | **BLOCKER** | `/tmp/opencode/bin/ln` tidak ada |
+| JDK | **OK (fixed)** | `JAVA_HOME=/home/scanflow/.local/jdk/jdk-21.0.13.1+2`; `JAVA_HOME/bin` sekarang di depan PATH, `java`/`javac` = 21.0.13.1 LTS |
+| `sdkmanager` / `apksigner` / `zipalign` | **OK (fixed)** | sudah di PATH lewat `.profile` + environment.d |
+| `CARGO_TARGET_DIR` | **OK (fixed)** | `/home/scanflow/.cache/audioflow-target`; `target/` lama (19 GB) di repo belum dihapus |
+| Wrapper `ln` | **OK (fixed)** | `~/.local/bin/ln`, fallback ke `cp` saat symlink gagal |
+| Linker NDK (`clang`, `llvm-ar`, `*-clang`) | **OK (fixed)** | symlink di `~/.local/bin` mengarah ke NDK aktif; `.cargo/config.toml` sudah ada di repo |
 | Repo filesystem | perlu hati-hati | exFAT (`/dev/sda2`) - tidak bisa symlink |
 | Node/npm | OK | Node 22.23.5, npm tersedia |
 | Emulator / AVD | belum diverifikasi | `emulator` dan `system-images` ada, daftar AVD belum dicek |
 
-### Perbaikan environment sebelum Fase 0
+### Perbaikan environment sebelum Fase 0 - STATUS
 
-Urutan yang disarankan, semuanya di Linux dan sebelum menyentuh kode:
+Semua sudah dikerjakan di mesin ini pada 7 Des 2026:
 
-1. **Pindahkan target dir keluar exFAT.** Arsipkan/hapus `target/` lama setelah dipastikan tidak
-   dibutuhkan, lalu set permanen di `~/.config/environment.d` atau profil shell:
-   `export CARGO_TARGET_DIR=$HOME/.cache/audioflow-target`.
-2. **JDK 21 + `JAVA_HOME`.** Pakai `~/.local/jdk/jdk-21.0.13.1+2` kalau masih ada; kalau tidak,
-   install JDK 21 dan arahkan `JAVA_HOME` ke situ. Jangan biarkan Gradle memakai JDK 25 default.
-3. **PATH tools SDK.** Tambahkan `$ANDROID_HOME/cmdline-tools/latest/bin`,
-   `$ANDROID_HOME/platform-tools`, dan `$ANDROID_HOME/build-tools/36.0.0` (sesuaikan versi).
-   Verifikasi `sdkmanager --version`, `apksigner --version`, dan `zipalign`.
-4. **Wrapper `ln` permanen.** Taruh di `tools/bin/ln` (repo) atau `~/.local/bin/ln`, bukan `/tmp`
-   yang hilang saat reboot. Isinya: coba `ln -s`, kalau gagal fallback ke `cp`. Pastikan ada di
-   depan PATH saat build.
-5. **Pin NDK.** Install NDK stable r28+ lewat `sdkmanager --install "ndk;<versi>"`, lalu update
-   `ANDROID_NDK_HOME` dan `NDK_HOME`.
-6. **Linker cargo.** Tambahkan konfigurasi target di `.cargo/config.toml` (linker NDK clang untuk
-   `aarch64-linux-android` dan `x86_64-linux-android`) supaya `cargo check/build` tidak menebak.
-7. **Verifikasi.** Setelah semua hijau: `cargo check -p audioflow-engine --target
-   aarch64-linux-android`, lalu `cargo tauri android init --ci`.
+1. **Target dir keluar exFAT - SELESAI.** `CARGO_TARGET_DIR` diset permanen via environment.d dan
+   `.profile`. `target/` lama (19 GB, exFAT) masih ada dan bisa dihapus setelah tidak dipakai.
+2. **JDK 21 + `JAVA_HOME` - SELESAI.** JDK 21 sudah ada; `JAVA_HOME` diset dan `JAVA_HOME/bin`
+   didahulukan di PATH supaya Gradle tidak memakai JDK 25 default.
+3. **PATH tools SDK - SELESAI.** `cmdline-tools/latest/bin`, `platform-tools`, dan
+   `build-tools/36.0.0` masuk PATH. `sdkmanager`, `apksigner`, `zipalign` sudah diverifikasi.
+4. **Wrapper `ln` - SELESAI.** `~/.local/bin/ln` (bukan `/tmp`), fallback ke `cp` untuk exFAT.
+5. **Pin NDK - SELESAI.** NDK stable `30.0.16248370` (r30) terpasang via sdkmanager.
+   `ANDROID_NDK_HOME`/`NDK_HOME` dan symlink `~/.local/bin/clang*` sudah diarahkan ke stable.
+   NDK beta lama masih ada di disk dan bisa dihapus/arsipkan.
+6. **Linker cargo - SELESAI.** `.cargo/config.toml` dengan `linker = "clang"` dan env `CC_*`/`AR_*`
+   sudah di-commit. Symlink `clang`, `clang++`, `llvm-ar`, `aarch64-linux-android21-clang`,
+   `x86_64-linux-android21-clang` di `~/.local/bin` mengarah ke NDK aktif.
+7. **Verifikasi - SELESAI.** `cargo check -p audioflow-engine --target
+   aarch64-linux-android` hijau (8,16s awal, 0,11s inkremental setelah NDK stable) memakai target
+   dir baru + config linker. `cargo tauri android init --ci` belum dijalankan (bagian Fase 2).
 
-Catatan: folder `.cargo/` di repo saat ini ada tapi tidak berisi konfigurasi, jadi poin 6 memang
-masih harus dibuat.
+**Status akhir environment: siap memulai Fase 0.** Yang tersisa bukan blocker: `target/` lama di
+repo (19 GB) bisa dihapus, NDK beta bisa diarsipkan, dan daftar AVD belum dicek (bagian Fase 2).
 
 ### macOS (belum siap)
 

@@ -242,6 +242,12 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > backup ada di `docs/ANDROID_PORT.md`. Regression desktop hijau (fmt, clippy, seluruh engine test).
 > Install bersih dan uji upgrade di device masih tertunda karena HP tidak tersambung saat rilis
 > dibangun.
+> Jebakan release yang ditemukan: R8 membuang method Kotlin yang hanya dipanggil dari Rust lewat
+> JNI (`SafBridge.pickTree/openFd/listTree/hasPermission`, `MediaBridge.onTransport/onNowPlaying`).
+> Debug APK tidak terkena karena minify mati. `proguard-rules.pro` sekarang me-keep ketiga class
+> (`SafBridge`, `MediaBridge`, `PlaybackService`) dan APK release sudah diverifikasi ulang dengan
+> `apkanalyzer dex packages`. Asset rilis `AudioFlow_0.1.1_arm64.apk` sudah diganti dengan build
+> yang benar.
 
 ## Konsep AF## Konsep AF
 

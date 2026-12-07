@@ -69,7 +69,7 @@ fn serve(app: tauri::AppHandle, proxy: EngineProxy) -> Result<(), Box<dyn std::e
         }
         if changed.2 {
             for (k, v) in caps {
-                map.insert(k, Value::from(v));
+                map.insert(k, v);
             }
         }
         if !map.is_empty() {

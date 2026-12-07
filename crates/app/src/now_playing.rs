@@ -50,6 +50,7 @@ fn ask(proxy: &EngineProxy) -> NowPlaying {
             src_rate: 0,
             playing: false,
             paused: false,
+            dir: String::new(),
             has_next: false,
             has_prev: false,
         },

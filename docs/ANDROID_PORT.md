@@ -405,6 +405,8 @@ Status 7 Des 2026 - **sebagian**:
 - APK release signed: ✅ `AudioFlow_0.1.1_arm64.apk` (13 MB, v2 signature, cert CN=AudioFlow).
 - Upload ke rilis `v0.1.1`: ✅ asset terpasang + catatan rilis diperbarui.
 - Install/upgrade di device: ⏳ menunggu HP tersambung lagi (uji upgrade dari debug `1000` tetap butuh uninstall karena beda signature).
+- Smoke test release APK: ✅ di emulator API 36 x86_64, app jalan (UI penuh, `AFSaf registered`,
+  engine thread up, tanpa crash). Ini yang membuktikan keep-rules R8 cukup saat runtime.
 - R8/proguard: ✅ `SafBridge`, `MediaBridge`, dan `PlaybackService` di-keep utuh. Tanpa aturan ini
   R8 membuang method yang hanya dipanggil dari Rust lewat JNI (`pickTree`, `openFd`, `listTree`,
   `hasPermission`, `onTransport`, `onNowPlaying`), jadi release APK rusak diam-diam walau debug

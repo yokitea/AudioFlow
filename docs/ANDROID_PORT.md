@@ -398,6 +398,44 @@ stabil). Sisa underrun hanya startup singkat.
 - Regression desktop penuh: fmt, clippy, semua engine test, release build.
 - **DoD:** APK terpasang bersih dan HANDOFF berisi status Android + angka + batasan.
 
+Status 7 Des 2026 - **sebagian**:
+
+- Regression desktop: ✅ fmt, clippy, seluruh engine test.
+- Release keystore: ✅ dibuat baru (lihat di bawah).
+- APK release signed: ✅ `AudioFlow_0.1.1_arm64.apk` (13 MB, v2 signature, cert CN=AudioFlow).
+- Upload ke rilis `v0.1.1`: ✅ asset terpasang + catatan rilis diperbarui.
+- Install/upgrade di device: ⏳ menunggu HP tersambung lagi (uji upgrade dari debug `1000` tetap butuh uninstall karena beda signature).
+
+### Release signing (jangan masuk repo)
+
+Keystore release ada di luar repo:
+
+```
+~/.android/audioflow-release.jks          # kunci (RSA 4096, alias audioflow, valid s/d 2054)
+~/.android/audioflow-release.properties   # password (chmod 600)
+SHA-256: F6:B6:FB:33:C1:68:4E:79:9B:B2:78:89:0A:E2:D5:B7:55:A1:55:70:E3:93:75:4A:00:AC:3B:D1:AD:22:7E:D4
+```
+
+Gradle membaca lewat env (`AUDIOFLOW_KEYSTORE`, `AUDIOFLOW_STORE_PASSWORD`,
+`AUDIOFLOW_KEY_ALIAS`, `AUDIOFLOW_KEY_PASSWORD`), bukan dari file di repo. Untuk build:
+
+```bash
+set -a; . ~/.android/audioflow-release.properties; set +a
+export AUDIOFLOW_KEYSTORE=$storeFile AUDIOFLOW_STORE_PASSWORD=$storePassword
+export AUDIOFLOW_KEY_ALIAS=$keyAlias AUDIOFLOW_KEY_PASSWORD=$keyPassword
+cargo tauri android build --apk -t aarch64 --ci
+```
+
+**Backup wajib** - kalau keystore hilang, APK baru tidak bisa menimpa instalasi lama:
+
+```bash
+tar czf ~/audioflow-release-keystore-$(date +%F).tar.gz \
+  -C ~/.android audioflow-release.jks audioflow-release.properties
+gpg -c ~/audioflow-release-keystore-*.tar.gz     # passphrase disimpan di password manager
+```
+
+Simpan hasil `.gpg` di dua tempat (password manager + drive offline). Jangan pernah commit ke repo.
+
 Estimasi total: **13-23 hari kerja**, risiko terbesar di Fase 1 dan 4.
 
 ## Matriks uji

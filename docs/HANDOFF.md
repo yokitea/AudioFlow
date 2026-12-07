@@ -229,6 +229,19 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > - Bluetooth output HP -> komputer jalan (dites pemilik), tapi headset Bluetooth tidak tersedia
 >   untuk uji media key fisik.
 > - USB DAC belum diuji (tidak ada perangkatnya).
+>
+> **Update 7 Des 2026 (Android, Fase 7 - packaging)**: release APK sudah ditandatangani dan
+> di-upload ke rilis `v0.1.1` sebagai `AudioFlow_0.1.1_arm64.apk` (13 MB, `apksigner verify`
+> v2 scheme, cert `CN=AudioFlow`, `versionCode 10101`, minSdk 31, targetSdk 36). Release keystore
+> baru dibuat di luar repo:
+> `~/.android/audioflow-release.jks` + `~/.android/audioflow-release.properties`
+> (SHA-256 `F6:B6:FB:33:C1:68:4E:79:9B:B2:78:89:0A:E2:D5:B7:55:A1:55:70:E3:93:75:4A:00:AC:3B:D1:AD:22:7E:D4`).
+> Gradle membaca kredensial dari env `AUDIOFLOW_KEYSTORE`/`AUDIOFLOW_STORE_PASSWORD`/
+> `AUDIOFLOW_KEY_ALIAS`/`AUDIOFLOW_KEY_PASSWORD`, jadi tidak ada rahasia di repo. **Backup keystore
+> ini wajib**: tanpa file + password yang sama, APK baru tidak bisa menimpa instalasi lama. Prosedur
+> backup ada di `docs/ANDROID_PORT.md`. Regression desktop hijau (fmt, clippy, seluruh engine test).
+> Install bersih dan uji upgrade di device masih tertunda karena HP tidak tersambung saat rilis
+> dibangun.
 
 ## Konsep AF## Konsep AF
 

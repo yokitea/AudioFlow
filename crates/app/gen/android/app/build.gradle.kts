@@ -25,6 +25,20 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    // Release signing comes from the environment, never from the repo:
+    // AUDIOFLOW_KEYSTORE, AUDIOFLOW_STORE_PASSWORD, AUDIOFLOW_KEY_ALIAS, AUDIOFLOW_KEY_PASSWORD.
+    // Without them a release build is unsigned (and cannot be installed over an older APK).
+    signingConfigs {
+        val ks = System.getenv("AUDIOFLOW_KEYSTORE")
+        if (ks != null) {
+            create("release") {
+                storeFile = file(ks)
+                storePassword = System.getenv("AUDIOFLOW_STORE_PASSWORD")
+                keyAlias = System.getenv("AUDIOFLOW_KEY_ALIAS") ?: "audioflow"
+                keyPassword = System.getenv("AUDIOFLOW_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         getByName("debug") {
             manifestPlaceholders["usesCleartextTraffic"] = "true"
@@ -39,6 +53,7 @@ android {
             }
         }
         getByName("release") {
+            signingConfig = signingConfigs.findByName("release")
             optimization {
                enable = true
             }

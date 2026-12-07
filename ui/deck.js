@@ -28,7 +28,7 @@
     lampOverL: $('lampOverL'), lampOverR: $('lampOverR'),
     lampClipL: $('lampClipL'), lampClipR: $('lampClipR'),
     nowPlaying: $('nowPlaying'), tElapsed: $('tElapsed'), tTotal: $('tTotal'),
-    scrubTrack: $('scrubTrack'), scrubFill: $('scrubFill'), scrubMark: $('scrubMark'), scrubTicks: $('scrubTicks'),
+    scrubTrack: $('scrubTrack'), scrubFill: $('scrubFill'), scrubMark: $('scrubMark'),
     stDecode: $('stDecode'), stSrc: $('stSrc'), stTrim: $('stTrim'), stGuard: $('stGuard'),
     stFold: $('stFold'), stOut: $('stOut'), pathTail: $('pathTail'),
     kPlay: $('kPlay'), kPause: $('kPause'), kStop: $('kStop'), kNext: $('kNext'), kPrev: $('kPrev'),
@@ -155,7 +155,8 @@
 
     // reel rotation: angular speed rises as the flange empties, which is what a real deck does
     var lineSpeed = playing ? 34 : (state.transport === 'Seeking' ? 150 : 0);
-    var p = state.total > 0 ? state.elapsed / state.total : 0;
+    // Reel geometry follows the album, not the scrub bar (which is per track).
+    var p = state.albumProgress || 0;
     var rL = 64 - 34 * p, rR = 30 + 34 * p;
     state.angleL += (lineSpeed / Math.max(12, rL)) * dt * 3;
     state.angleR += (lineSpeed / Math.max(12, rR)) * dt * 3;
@@ -357,7 +358,11 @@
       paintExcl();
     }
     state.elapsed = d.track_elapsed_secs || 0;
-    state.total = d.duration_secs || 0;
+    // The scrub bar is per track. `duration_secs` from the engine is the whole
+    // album, so using it here made the bar crawl and reset on every track.
+    var tr = currentTrack();
+    state.total = (tr && tr.duration_secs) || 0;
+    state.albumProgress = d.duration_secs > 0 ? (d.elapsed_secs || 0) / d.duration_secs : 0;
     state.guard = m.gain_reduction_db || 0;
     vuL.set(m.vu_l, m.over, m.true_peak_l);
     vuR.set(m.vu_r, m.over, m.true_peak_r);
@@ -537,26 +542,12 @@
       li.addEventListener('click', function () { playTrack(i); });
       els.trackList.appendChild(li);
     });
-    drawTicks(a);
   }
 
   function markPlaying(idx) {
     var kids = els.trackList.children;
     for (var i = 0; i < kids.length; i++) {
       kids[i].classList.toggle('playing', i === idx);
-    }
-  }
-
-  function drawTicks(a) {
-    els.scrubTicks.textContent = '';
-    var total = a.tracks.reduce(function (s, t) { return s + (t.duration_secs || 0); }, 0);
-    if (total <= 0) return;
-    var acc = 0;
-    for (var i = 0; i < a.tracks.length - 1; i++) {
-      acc += a.tracks[i].duration_secs || 0;
-      var el = document.createElement('i');
-      el.style.left = ((acc / total) * 100).toFixed(3) + '%';
-      els.scrubTicks.appendChild(el);
     }
   }
 

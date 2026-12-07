@@ -319,8 +319,9 @@ Status 7 Des 2026 - **slice pertama jalan di device**:
 | Audio focus | ✅ request/abandon; loss -> pause; **gain tidak auto-resume** (keputusan sementara) |
 | Wake lock saat playing | ✅ `PARTIAL_WAKE_LOCK`, dilepas saat pause/stop |
 | Izin notifikasi Android 13+ | ✅ diminta saat Activity start |
-| Layar mati | ✅ playback terus saat lock (66 dtk terukur: 33 sampel clock, 0 underrun); durasi 10 menit belum diukur formal |
+| Layar mati | ✅ **10 menit PASS**: run kontinu 746 dtk (~12,4 menit), 524 sampel clock, 0 underrun, tanpa ANR |
 | Tombol prev/next di lock screen | ✅ sampai ke engine (dites di Redmi) |
+| Media key headset fisik | ⏭️ di-skip - tidak ada headset Bluetooth di perangkat uji |
 | 192k/24 saat layar mati | ✅ 0 underrun pada uji 66 detik |
 | Cover art notifikasi | ✅ bytes -> `BitmapFactory` (inSampleSize) -> `MediaMetadata`; terlihat di lock screen (15:05) bersama tombol prev/pause/next |
 | ANR | ✅ tidak ada |
@@ -346,12 +347,19 @@ Status 7 Des 2026 - **sebagian selesai**:
 | Lebar 360 dp | ✅ diuji di Redmi (720 px @ density 2 = 360 dp) |
 | Tinggi 640 dp | ⏳ belum; `wm size` diblokir MIUI (butuh `WRITE_SECURE_SETTINGS`) jadi tidak bisa disimulasikan dari adb |
 | Drawer shelf < 700 px | ✅ sudah ada dari 0.1.1; tombol SHELF tampil |
-| `EXCL` disembunyikan | ✅ di kode saat `app_info.platform == "android"`; verifikasi visual di drawer belum |
+| `EXCL` disembunyikan | ✅ terverifikasi visual di drawer SHELF |
 | `app_info` = `android` | ✅ |
-| Knob volume dengan jari | ⏳ belum diuji |
+| Knob volume dengan jari | ✅ angka berubah saat diputar dengan jari |
 
 Catatan: status bar tidak muncul di screenshot setelah `enableEdgeToEdge()` dihapus, tetapi header
 tidak lagi bertabrakan dengan jam/baterai; padding CSS tetap menjaga notch di perangkat lain.
+
+Play bar: sekarang konsisten **per track**. Dua bug diperbaiki: ticks batas antar-track album
+dihapus, dan total bar memakai durasi track (bukan `DeckState.duration_secs` yang ternyata total
+album). Fill = `track_elapsed_secs / TrackInfo.duration_secs`; putaran reel tetap memakai progres
+album (`elapsed_secs / duration_secs`). Diverifikasi di Redmi: bar mulus hampir satu lagu penuh,
+mentok di akhir, lalu reset di track berikutnya. Kalau nanti mau progress album, yang harus diganti
+adalah sumber angka bar-nya, bukan hanya ticks.
 
 ### Fase 6 - Fidelity & latency (2-3 hari)
 

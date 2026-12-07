@@ -15,7 +15,11 @@
 //!     deliver their result back through the same channel.
 
 use std::sync::mpsc::{channel, Receiver, Sender};
+#[cfg(mobile)]
+use std::sync::Mutex;
 use std::thread::JoinHandle;
+#[cfg(mobile)]
+use std::time::Duration;
 
 use tauri::Emitter;
 
@@ -66,6 +70,10 @@ pub struct NowPlaying {
     pub src_rate: u32,
     pub playing: bool,
     pub paused: bool,
+    /// Shelf identity of the loaded reel; the Android media service uses it to
+    /// find cover art. MPRIS ignores it.
+    #[cfg_attr(not(mobile), allow(dead_code))]
+    pub dir: String,
     /// Read by the Linux MPRIS widget; the macOS Now Playing module does not use them.
     #[allow(dead_code)]
     pub has_next: bool,
@@ -87,6 +95,37 @@ pub enum Resp {
 struct Packet {
     req: Req,
     reply: Option<Sender<Resp>>,
+}
+
+/// Channel to the engine thread for the Android media service. The service lives
+/// outside the Tauri command surface, so it needs its own door into the same
+/// single-owner engine thread.
+#[cfg(mobile)]
+static MEDIA_TX: Mutex<Option<Sender<Packet>>> = Mutex::new(None);
+
+/// Forward a transport request from the media notification / headset keys.
+#[cfg(mobile)]
+pub fn media_transport(req: Req) {
+    if let Some(tx) = MEDIA_TX.lock().unwrap().as_ref() {
+        let _ = tx.send(Packet { req, reply: None });
+    }
+}
+
+/// Ask the engine what is playing, for the notification. Bounded so a wedged
+/// engine thread can never block the service forever.
+#[cfg(mobile)]
+pub fn media_now_playing() -> Option<NowPlaying> {
+    let tx = MEDIA_TX.lock().unwrap().clone()?;
+    let (reply, rx) = channel();
+    tx.send(Packet {
+        req: Req::NowPlaying,
+        reply: Some(reply),
+    })
+    .ok()?;
+    match rx.recv_timeout(Duration::from_secs(1)) {
+        Ok(Resp::NowPlaying(np)) => Some(np),
+        _ => None,
+    }
 }
 
 /// Cheap-to-clone view of the engine channel, so Tauri commands can hand a copy to a blocking
@@ -147,6 +186,12 @@ impl EngineHandle {
 
     pub fn proxy(&self) -> EngineProxy {
         self.proxy.clone()
+    }
+
+    /// Let the Android media service drive the same engine thread.
+    #[cfg(mobile)]
+    pub fn install_media_control(&self) {
+        *MEDIA_TX.lock().unwrap() = Some(self.proxy.tx.clone());
     }
 
     /// Read `dirs` on a worker thread. Never runs on the engine thread: the first folder may be on
@@ -395,6 +440,7 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>, loaded: &mut Option<u
                 length_secs: t.map(|t| t.duration_secs).unwrap_or(0.0),
                 position_secs,
                 src_rate: d.pipeline.source_rate,
+                dir: r.map(|r| r.dir.clone()).unwrap_or_default(),
                 playing: matches!(d.transport, audioflow_engine::model::Transport::Playing),
                 paused: matches!(d.transport, audioflow_engine::model::Transport::Paused),
                 has_next: loaded.map(|i| i + 1 < reels.len()).unwrap_or(false),

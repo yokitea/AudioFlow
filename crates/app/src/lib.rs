@@ -16,6 +16,8 @@
 #[cfg(mobile)]
 mod album_folder;
 mod engine_thread;
+#[cfg(mobile)]
+mod media;
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(target_os = "macos")]
@@ -279,6 +281,10 @@ fn album_folders(paths: Vec<String>) -> Vec<String> {
 
 #[tauri::command]
 async fn load_reel(state: State<'_, AppState>, index: usize) -> Result<(), String> {
+    // Loading a reel starts playback (see Req::Load), so the Android media
+    // service must come up before the first frame, exactly as for PLAY.
+    #[cfg(mobile)]
+    media::notify_transport("play");
     oneway(proxy_of(&state)?, Req::Load(index)).await
 }
 
@@ -329,6 +335,8 @@ async fn transport(state: State<'_, AppState>, which: String) -> Result<(), Stri
         "prev" => Req::Prev,
         other => return Err(format!("unknown transport command {other}")),
     };
+    #[cfg(mobile)]
+    media::notify_transport(&which);
     oneway(proxy_of(&state)?, req).await
 }
 
@@ -429,6 +437,8 @@ pub fn run() {
             #[cfg(mobile)]
             saf::install();
             let handle = EngineHandle::spawn(app.handle().clone());
+            #[cfg(mobile)]
+            handle.install_media_control();
             let proxy = handle.proxy();
             {
                 let st = app.state::<AppState>();

@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use audioflow_engine::source::ReadSeek;
 use jni::errors::{Error as JError, Result as JResult};
 use jni::objects::{JClass, JObject, JString};
-use jni::sys::{jint, jobject};
+use jni::sys::jobject;
 use jni::{jni_sig, jni_str, Env, EnvUnowned, JavaVM};
 use tokio::sync::oneshot;
 
@@ -39,7 +39,7 @@ fn jcheck(env: &mut Env<'_>) -> JResult<()> {
     }
 }
 
-fn attach<T>(f: impl FnOnce(&mut Env<'_>) -> JResult<T>) -> io::Result<T> {
+pub(crate) fn attach<T>(f: impl FnOnce(&mut Env<'_>) -> JResult<T>) -> io::Result<T> {
     let ctx = ndk_context::android_context();
     if ctx.vm().is_null() || ctx.context().is_null() {
         return Err(io::Error::new(

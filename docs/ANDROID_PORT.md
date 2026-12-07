@@ -308,6 +308,28 @@ Temuan penting saat implementasi:
 - **DoD:** layar mati 10 menit -> audio tetap jalan; headset/Bluetooth key berfungsi; notifikasi
   konsisten dengan deck; tidak ada ANR.
 
+Status 7 Des 2026 - **slice pertama jalan di device**:
+
+| Item | Status |
+| --- | --- |
+| `PlaybackService` foreground `mediaPlayback` | ✅ `isForeground=true foregroundId=41` |
+| MediaSession + notifikasi MediaStyle | ✅ title/artist/album, state `PLAYING`, 3 aksi |
+| App sebagai media button session | ✅ `Media button session is app.audioflow.deck/AudioFlow` |
+| Transport notifikasi/headset -> Rust | ✅ `MediaBridge.onMediaAction` -> engine thread |
+| Audio focus | ✅ request/abandon; loss -> pause; **gain tidak auto-resume** (keputusan sementara) |
+| Wake lock saat playing | ✅ `PARTIAL_WAKE_LOCK`, dilepas saat pause/stop |
+| Izin notifikasi Android 13+ | ✅ diminta saat Activity start |
+| Layar mati | ⚠️ 66 detik terbukti tanpa putus (33 sampel clock, 0 underrun); **10 menit belum** |
+| 192k/24 saat layar mati | ✅ 0 underrun pada uji 66 detik |
+| Cover art notifikasi | ✅ bytes -> `BitmapFactory` (inSampleSize) -> `MediaMetadata`; terlihat di lock screen (15:05) bersama tombol prev/pause/next |
+| ANR | ✅ tidak ada |
+
+Arsitektur: Rust tetap pemilik `Player`. Kotlin memegang lifecycle Android dan memanggil
+`MediaBridge.requestNowPlaying()` tiap 1 detik; Rust menjawab dengan `MediaBridge.onNowPlaying(json)`
+(termasuk cover art dari cache per reel). Transport dari notifikasi masuk lewat
+`MediaBridge.onMediaAction()` -> `MEDIA_TX` -> engine thread yang sama. Tidak ada JNI di audio
+callback.
+
 ### Fase 5 - UI mobile (1-2 hari)
 
 - Drawer shelf di bawah 700 px (rujukan `09971ca`), uji 360x640, 430x932, tablet, portrait +

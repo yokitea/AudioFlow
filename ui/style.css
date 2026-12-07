@@ -28,7 +28,12 @@ html, body {
 body {
   background:
     radial-gradient(1200px 700px at 30% -10%, #201d1a 0%, #0b0a09 60%, #060505 100%);
-  padding: 16px;
+  /* Notches and gesture bars sit on top of a webview; keep the deck out from under them. */
+  padding:
+    calc(16px + env(safe-area-inset-top))
+    calc(16px + env(safe-area-inset-right))
+    calc(16px + env(safe-area-inset-bottom))
+    calc(16px + env(safe-area-inset-left));
 }
 
 .rack {

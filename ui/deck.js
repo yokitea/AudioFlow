@@ -1306,6 +1306,9 @@
       }).catch(function () { prefsLoaded = true; });
       call('app_info').then(function (i) {
         state.platform = i.platform || '';
+        // Exclusive access is ALSA hw: / CoreAudio hog mode. Android has no
+        // equivalent through AAudio, so the button would be a lie there.
+        if (state.platform === 'android') els.btnExcl.hidden = true;
         paintExcl();
         infoHome = 'v' + i.version + ' · ' + i.platform + ' · ' + i.profile;
         els.scanInfo.textContent = infoHome;

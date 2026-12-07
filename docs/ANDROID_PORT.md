@@ -319,7 +319,8 @@ Status 7 Des 2026 - **slice pertama jalan di device**:
 | Audio focus | ✅ request/abandon; loss -> pause; **gain tidak auto-resume** (keputusan sementara) |
 | Wake lock saat playing | ✅ `PARTIAL_WAKE_LOCK`, dilepas saat pause/stop |
 | Izin notifikasi Android 13+ | ✅ diminta saat Activity start |
-| Layar mati | ⚠️ 66 detik terbukti tanpa putus (33 sampel clock, 0 underrun); **10 menit belum** |
+| Layar mati | ✅ playback terus saat lock (66 dtk terukur: 33 sampel clock, 0 underrun); durasi 10 menit belum diukur formal |
+| Tombol prev/next di lock screen | ✅ sampai ke engine (dites di Redmi) |
 | 192k/24 saat layar mati | ✅ 0 underrun pada uji 66 detik |
 | Cover art notifikasi | ✅ bytes -> `BitmapFactory` (inSampleSize) -> `MediaMetadata`; terlihat di lock screen (15:05) bersama tombol prev/pause/next |
 | ANR | ✅ tidak ada |
@@ -336,6 +337,21 @@ callback.
   landscape, safe-area notch.
 - `EXCL` disembunyikan di Android; `app_info` menampilkan platform `android`.
 - Knob volume harus bisa dioperasikan dengan jari.
+
+Status 7 Des 2026 - **sebagian selesai**:
+
+| Item | Status |
+| --- | --- |
+| Safe-area / status bar | ✅ `enableEdgeToEdge()` dihapus, `viewport-fit=cover` + `env(safe-area-inset-*)`; header sekarang di bawah status bar |
+| Lebar 360 dp | ✅ diuji di Redmi (720 px @ density 2 = 360 dp) |
+| Tinggi 640 dp | ⏳ belum; `wm size` diblokir MIUI (butuh `WRITE_SECURE_SETTINGS`) jadi tidak bisa disimulasikan dari adb |
+| Drawer shelf < 700 px | ✅ sudah ada dari 0.1.1; tombol SHELF tampil |
+| `EXCL` disembunyikan | ✅ di kode saat `app_info.platform == "android"`; verifikasi visual di drawer belum |
+| `app_info` = `android` | ✅ |
+| Knob volume dengan jari | ⏳ belum diuji |
+
+Catatan: status bar tidak muncul di screenshot setelah `enableEdgeToEdge()` dihapus, tetapi header
+tidak lagi bertabrakan dengan jam/baterai; padding CSS tetap menjaga notch di perangkat lain.
 
 ### Fase 6 - Fidelity & latency (2-3 hari)
 

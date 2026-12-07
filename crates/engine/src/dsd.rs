@@ -19,6 +19,7 @@
 //! - **DVD-Audio** (`AUDIO_TS`, MLP), which needs a Meridian Lossless Packing decoder.
 
 use crate::source::ReadSeek;
+use std::collections::VecDeque;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -92,7 +93,7 @@ pub struct DsdStream {
     /// Scratch for the next block.
     buf: Vec<u8>,
     /// Unpacked ±1 values still to hand out, interleaved by channel.
-    carry: Vec<i8>,
+    carry: VecDeque<i8>,
 }
 
 fn be32(b: &[u8]) -> u32 {
@@ -253,7 +254,7 @@ impl DsdStream {
             block_bytes,
             block_stride: block_bytes * channels,
             buf: Vec::new(),
-            carry: Vec::new(),
+            carry: VecDeque::new(),
         })
     }
 
@@ -397,7 +398,7 @@ impl DsdStream {
             block_bytes: 0,
             block_stride: 0,
             buf: Vec::new(),
-            carry: Vec::new(),
+            carry: VecDeque::new(),
         })
     }
 
@@ -411,8 +412,8 @@ impl DsdStream {
         let mut got = 0usize;
         while got < want {
             if self.carry.len() >= ch {
-                for v in self.carry.drain(..ch) {
-                    out.push(v);
+                for _ in 0..ch {
+                    out.push(self.carry.pop_front().unwrap());
                 }
                 got += 1;
                 continue;
@@ -500,7 +501,7 @@ impl DsdStream {
                         break;
                     }
                     let b = raw[byte_pos];
-                    self.carry.push(if b & (1 << k) != 0 { 1 } else { -1 });
+                    self.carry.push_back(if b & (1 << k) != 0 { 1 } else { -1 });
                 }
             }
         }
@@ -524,7 +525,7 @@ impl DsdStream {
                 if self.carry.is_empty() {
                     break;
                 }
-                self.carry.remove(0);
+                self.carry.pop_front();
             }
             return Ok(target);
         }
@@ -539,7 +540,9 @@ impl DsdStream {
                 self.fill()?;
             }
             let n = self.carry.len().min(drop);
-            self.carry.drain(..n);
+            for _ in 0..n {
+                self.carry.pop_front();
+            }
             drop -= n;
         }
         Ok(target)

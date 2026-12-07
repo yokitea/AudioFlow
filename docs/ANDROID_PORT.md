@@ -380,15 +380,15 @@ devtools; angka lengkap ada di HANDOFF. Ringkasnya:
 | Underrun PCM/MP3/CUE/mixed | **0** semua rate 44.1k-352.8k |
 | Clock terukur | ~48 kHz (jitter ±2 kHz dari 524 sampel) |
 | Mixed-rate 44.1k -> 96k | transisi track penuh, tanpa putus |
-| DSD64 & DSD128 | **tidak realtime**: ring 0, posisi maju ~0.08/0.05 s per detik |
+| DSD64 & DSD128 | ✅ realtime setelah fix `carry` (DSD128: 30.45 s audio / 30 s; ring stabil) |
 | Bluetooth output (HP -> PC) | jalan |
 | BIT PERFECT saat DSD | mati |
 
-DSD gagal bukan karena SAF: header DSF asli ternyata tidak terbaca sama sekali. Parser diperbaiki
-di `crates/engine/src/dsd.rs` (chunk size mencakup id+size, body `fmt ` 40 byte, sampling frequency
-= bit rate DSD). Setelah fix, file terbaca dan diputar, tetapi decimasi + resample 705.6k -> 48k
-terlalu berat untuk CPU HP ini; ini perlu optimasi lanjutan atau keputusan menonaktifkan DSD di
-Android dengan pesan jujur.
+DSD punya dua bug yang diperbaiki di `crates/engine/src/dsd.rs`: (1) header DSF asli tidak
+terbaca - chunk size mencakup id+size, body `fmt ` 40 byte, sampling frequency = bit rate DSD;
+(2) `Vec::drain(..ch)` dari depan buffer `carry` membuat decode O(n^2) per block. Setelah `carry`
+jadi `VecDeque`, DSD64 dan DSD128 main realtime di Redmi (DSD128 30.45 s audio dalam 30 s, ring
+stabil). Sisa underrun hanya startup singkat.
 
 ### Fase 7 - Packaging & docs (1-2 hari)
 

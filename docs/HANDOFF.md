@@ -212,19 +212,20 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > | MP3 320k (Anika) | 44100 | 48000 | yes | no | 0 |
 > | CUE single-image (The Doors) + CUE sintetis | 44100 | 48000 | yes | no | 0 |
 > | mixed-rate 44.1k -> 96k | 44100/96000 | 48000 | yes | no | 0, track kedua tetap penuh 8 detik |
-> | DSD64 (DSF tone valid) | 2822400 | 48000 | yes | no | ~473k frame / 8 dtk (ring selalu 0) |
-> | DSD128 (2xHD asli) | 5644800 | 48000 | yes | no | ~646k frame / 8 dtk (ring selalu 0) |
+> | DSD64 (DSF tone valid) | 2822400 | 48000 | yes | no | realtime; 1476 frame hanya di tail Eof |
+> | DSD128 (2xHD asli) | 5644800 | 48000 | yes | no | realtime 30 dtk; 4917 frame startup lalu berhenti, ring 21k->135k |
 >
 > Catatan jujur:
 > - Device selalu 48 kHz karena AAudio/AudioFlinger adalah mixer. Satu-satunya kombinasi yang
 >   terbukti menyalakan BIT PERFECT adalah source 48k + volume 0 dB + limiter off.
 > - Clock terukur dari callback vs waktu dinding: rata-rata ~48-49 kHz dengan jitter ±2 kHz;
 >   cukup untuk mendeteksi kebohongan rate, bukan untuk kalibrasi ppm.
-> - **DSD belum layak di Android ini**: decimasi CIC + resample 705.6k -> 48k hanya memberi
->   ~0.05-0.08 detik audio per detik waktu (10-25x lebih lambat dari realtime), baik DSD64 maupun
->   DSD128. Log AAudio tidak melaporkan underrun karena callback selalu mengisi silence; counter
->   `underrun_frames` engine yang jujur. Perlu optimasi DSD atau tombol DSD dimatikan dengan pesan
->   jelas.
+> - **DSD**: awalnya hanya ~0.05-0.08 detik audio per detik waktu. Akarnya bukan CIC/resampler,
+>   melainkan `Vec::drain(..ch)` dari depan buffer `carry` di `DsdStream::read` - O(n^2) per block.
+>   Setelah `carry` diganti `VecDeque` (pop front O(1)), DSD64 dan DSD128 main realtime di Redmi:
+>   DSD128 30.45 detik audio dalam 30 detik, ring terisi stabil, underrun hanya 4917 frame saat
+>   startup. Log AAudio tidak melaporkan underrun karena callback mengisi silence; counter
+>   `underrun_frames` engine yang dipakai.
 > - Bluetooth output HP -> komputer jalan (dites pemilik), tapi headset Bluetooth tidak tersedia
 >   untuk uji media key fisik.
 > - USB DAC belum diuji (tidak ada perangkatnya).

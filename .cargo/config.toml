@@ -1,22 +1,20 @@
 # Android cross-build linker configuration.
 # CARGO_TARGET_DIR is exported from the shell profile to keep artifacts off exFAT.
 #
-# `clang` on PATH is a symlink in ~/.local/bin pointing at the active NDK's
-# toolchains/llvm/prebuilt/linux-x86_64/bin/clang wrapper. Update that symlink
-# when switching NDK versions; no repo change needed.
-#
-# The NDK clang wrapper passes the right sysroot/api. For native deps built by
-# the `cc` crate, use the target-prefixed clang binaries from the same wrapper
-# directory (available on PATH via ~/.local/bin).
+# Use the API-31 target wrappers from ~/.local/bin (symlinks into the active NDK
+# toolchains/llvm/prebuilt/linux-x86_64/bin). API >= 26 is required because
+# libaaudio.so does not exist in older NDK sysroot levels; 31 matches minSdk.
+# Update the ~/.local/bin symlinks when switching NDK versions; no repo change
+# needed here.
 
 [target.aarch64-linux-android]
-linker = "clang"
+linker = "aarch64-linux-android31-clang"
 
 [target.x86_64-linux-android]
-linker = "clang"
+linker = "x86_64-linux-android31-clang"
 
 [env]
-CC_aarch64_linux_android = { value = "aarch64-linux-android21-clang", relative = false }
+CC_aarch64_linux_android = { value = "aarch64-linux-android31-clang", relative = false }
 AR_aarch64_linux_android = { value = "llvm-ar", relative = false }
-CC_x86_64_linux_android = { value = "x86_64-linux-android21-clang", relative = false }
+CC_x86_64_linux_android = { value = "x86_64-linux-android31-clang", relative = false }
 AR_x86_64_linux_android = { value = "llvm-ar", relative = false }

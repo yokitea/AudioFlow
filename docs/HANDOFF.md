@@ -130,6 +130,26 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > di-mount dan app-nya dijalankan dari image: jendela 1180×820 muncul. arm64 tidak bisa diuji di
 > Intel. Catatan: body rilis `v0.1.1` masih menyebut media keys/exclusive "Linux-only" karena
 > ditulis sebelum DMG macOS ini ada.
+>
+> **Update 7 Des 2026 (Android, Fase 0-1)**: environment Linux sudah dibersihkan (JDK 21,
+> SDK tools di PATH, `CARGO_TARGET_DIR` di ext4, wrapper `ln`, NDK stable 30.0.16248370), Fase 0
+> hijau (fmt, clippy -D warnings, engine test, `cargo check --target aarch64-linux-android`), dan
+> **gerbang stereo Fase 1 LOLOS**. Probe ada di `spikes/stereo-probe/` (Activity Kotlin + JNI,
+> **tanpa Tauri**). cpal AAudio memang butuh JavaVM + `ndk_context`, jadi binary `adb shell` tidak
+> cukup — probe harus jadi APK minimal. Di device Redmi 23106RN0DA / Android 13 / arm64-v8a:
+>
+> | Mode | rms L | rms R | first callback sizes | Hasil |
+> | --- | --- | --- | --- | --- |
+> | L-only 440 Hz | 0.176779 | 0.000000 | 2048 × 4 | L saja, R diam |
+> | R-only 440 Hz | 0.000000 | 0.176773 | 2048 × 4 | R saja, L diam |
+> | L 440 / R 880 | 0.176773 | 0.176774 | 2048 × 4 | dua channel aktif |
+>
+> `2048` = 1024 frame × 2 channel; format F32, 48000 Hz, `BufferSize::Fixed(1024)`. Tidak ada
+> channel swap atau mono collapse **di callback**. Ini bukan bukti akustik di speaker/headset —
+> meter dibaca sebelum DAC, jadi uji dengar dan matriks device (headset/Bluetooth/USB DAC) masih
+> harus dilakukan di Fase 6. Catatan build: `libaaudio.so` baru ada di NDK sysroot API >= 26,
+> jadi linker wajib `aarch64-linux-android31-clang` (bukan `clang` biasa / API 21). Keputusan:
+> **go** ke Fase 2.
 
 ## Konsep AF
 

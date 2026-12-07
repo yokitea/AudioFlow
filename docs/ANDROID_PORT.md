@@ -168,7 +168,7 @@ Hasil aktual:
 Catatan: 3 test ignored memang butuh folder FLAC nyata lewat `AUDIOFLOW_TEST_DIR`; bukan blocker
 Fase 0. Android check di atas tidak menjamin link APK - itu baru diuji Fase 2.
 
-### Fase 1 - Spike audio & gerbang stereo (2-4 hari)
+### Fase 1 - Spike audio & gerbang stereo - **GO (7 Des 2026)**
 
 Ini fase terpenting. Sebelum Tauri disentuh, buktikan jalur output.
 
@@ -188,6 +188,24 @@ patch backend AAudio di cpal, atau backend output Android sendiri di balik callb
 sama. Jangan lanjut ke service/UI sebelum ini jelas.
 
 **DoD:** tabel hasil matriks + keputusan go/no-go tertulis di HANDOFF.
+
+Hasil aktual:
+
+| Mode | rms L | rms R | first callback sizes | Hasil |
+| --- | --- | --- | --- | --- |
+| L-only 440 Hz | 0.176779 | 0.000000 | 2048 × 4 | ✅ L saja |
+| R-only 440 Hz | 0.000000 | 0.176773 | 2048 × 4 | ✅ R saja |
+| L 440 / R 880 | 0.176773 | 0.176774 | 2048 × 4 | ✅ dua channel aktif |
+
+Device: Redmi 23106RN0DA, Android 13 (SDK 33), arm64-v8a. Format F32, 48000 Hz,
+`BufferSize::Fixed(1024)`. `2048` sample per callback = 1024 frame × 2 channel. Probe:
+`spikes/stereo-probe/` - Activity Kotlin + JNI, **Tauri belum disentuh**. cpal AAudio butuh
+JavaVM + `ndk_context` (`android_context()` panic tanpa itu), jadi probe berupa APK minimal.
+
+**Keputusan: GO ke Fase 2.** Batasan jujur: meter dibaca di callback cpal (sebelum DAC), jadi ini
+membuktikan channel mapping di callback, bukan suara akustik. Uji dengar dan matriks
+headset/Bluetooth/USB DAC + I16 tetap masuk Fase 6. Catatan linker: `libaaudio.so` baru ada di
+NDK sysroot API >= 26, jadi wrapper `aarch64-linux-android31-clang` wajib dipakai.
 
 ### Fase 2 - Scaffold Tauri mobile (1-2 hari)
 

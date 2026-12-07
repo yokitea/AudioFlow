@@ -404,7 +404,7 @@ Status 7 Des 2026 - **sebagian**:
 - Release keystore: ✅ dibuat baru (lihat di bawah).
 - APK release signed: ✅ `AudioFlow_0.1.1_arm64.apk` (13 MB, v2 signature, cert CN=AudioFlow).
 - Upload ke rilis `v0.1.1`: ✅ asset terpasang + catatan rilis diperbarui.
-- Install/upgrade di device: ⏳ menunggu HP tersambung lagi (uji upgrade dari debug `1000` tetap butuh uninstall karena beda signature).
+- Install/upgrade di device: ✅ upgrade resmi `10101 -> 10102` berhasil lewat `adb install -r` (signature sama, tanpa uninstall), lalu downgrade kembali ke `10101` dengan `adb install -r -d`. Data aplikasi tetap. Upgrade dari port debug lama `1000` tetap butuh uninstall karena beda signature.
 - Smoke test release APK: ✅ di emulator API 36 x86_64, app jalan (UI penuh, `AFSaf registered`,
   engine thread up, tanpa crash). Ini yang membuktikan keep-rules R8 cukup saat runtime.
 - R8/proguard: ✅ `SafBridge`, `MediaBridge`, dan `PlaybackService` di-keep utuh. Tanpa aturan ini

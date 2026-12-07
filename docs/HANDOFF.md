@@ -243,8 +243,9 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > `AUDIOFLOW_KEY_ALIAS`/`AUDIOFLOW_KEY_PASSWORD`, jadi tidak ada rahasia di repo. **Backup keystore
 > ini wajib**: tanpa file + password yang sama, APK baru tidak bisa menimpa instalasi lama. Prosedur
 > backup ada di `docs/ANDROID_PORT.md`. Regression desktop hijau (fmt, clippy, seluruh engine test).
-> Install bersih dan uji upgrade di device masih tertunda karena HP tidak tersambung saat rilis
-> dibangun.
+> Install bersih dan uji upgrade di device sudah lolos: APK release `10101` terpasang di Redmi,
+> kandidat `10102` (key sama) di-install di atasnya tanpa uninstall, lalu dikembalikan ke `10101`
+> dengan `adb install -r -d`.
 > Jebakan release yang ditemukan: R8 membuang method Kotlin yang hanya dipanggil dari Rust lewat
 > JNI (`SafBridge.pickTree/openFd/listTree/hasPermission`, `MediaBridge.onTransport/onNowPlaying`).
 > Debug APK tidak terkena karena minify mati. `proguard-rules.pro` sekarang me-keep ketiga class

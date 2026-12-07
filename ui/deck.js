@@ -583,6 +583,9 @@
     }
     call('load_reel', { index: state.album }).then(function () {
       state.loadedDir = dir;
+      // Req::Load already starts at track 0, frame 0. Seeking there again flushes the
+      // ring that just started playing, which is an audible stop-and-restart.
+      if (i === 0) return;
       return seek();
     }).catch(function (e) { toast(String(e), true); });
   }

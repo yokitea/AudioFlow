@@ -281,6 +281,7 @@ fn album_folders(paths: Vec<String>) -> Vec<String> {
 
 #[tauri::command]
 async fn load_reel(state: State<'_, AppState>, index: usize) -> Result<(), String> {
+    log::info!("load_reel({index})");
     // Loading a reel starts playback (see Req::Load), so the Android media
     // service must come up before the first frame, exactly as for PLAY.
     #[cfg(mobile)]
@@ -342,6 +343,7 @@ async fn transport(state: State<'_, AppState>, which: String) -> Result<(), Stri
 
 #[tauri::command]
 async fn seek_track(state: State<'_, AppState>, track: usize, frame: u64) -> Result<(), String> {
+    log::info!("seek_track(track={track}, frame={frame})");
     oneway(proxy_of(&state)?, Req::SeekTrack { track, frame }).await
 }
 

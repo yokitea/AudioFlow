@@ -246,6 +246,9 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > Install bersih dan uji upgrade di device sudah lolos: APK release `10101` terpasang di Redmi,
 > kandidat `10102` (key sama) di-install di atasnya tanpa uninstall, lalu dikembalikan ke `10101`
 > dengan `adb install -r -d`.
+> Setelah itu play bar dibuat konsisten per track (bukan album) di UI bersama; binary desktop
+> Linux di-rebuild lokal, dan installer Windows di-rebuild lewat GitHub Actions lalu di-upload
+> ulang ke rilis `v0.1.1`. DMG macOS menyusul saat mesin Mac dipakai.
 > Jebakan release yang ditemukan: R8 membuang method Kotlin yang hanya dipanggil dari Rust lewat
 > JNI (`SafBridge.pickTree/openFd/listTree/hasPermission`, `MediaBridge.onTransport/onNowPlaying`).
 > Debug APK tidak terkena karena minify mati. `proguard-rules.pro` sekarang me-keep ketiga class

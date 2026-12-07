@@ -197,7 +197,39 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > disembunyikan di Android. Sisa: durasi 10 menit formal, tombol headset fisik, tinggi 360x640
 > (MIUI memblokir `wm size` dari adb), dan knob volume dengan jari.
 
-## Konsep AF
+> **Update 7 Des 2026 (Android, Fase 6 - fidelity matrix)**: library asli dari
+> `/run/media/scanflow/GUDANG/MUSIC` dipilih per track (bukan seluruh album), dicopy ke HP lewat
+> tree SAF yang sudah di-grant, lalu diputar otomatis lewat WebView devtools. Angka diambil dari
+> `snapshot` engine (bukan telinga), volume 0 dB kecuali disebut lain:
+>
+> | Sumber | src Hz | device | resampled | BIT PERFECT | underrun |
+> | --- | --- | --- | --- | --- | --- |
+> | 44.1k/16 & 44.1k/24 (FLAC asli) | 44100 | 48000 | yes | no | 0 |
+> | 48k/16 (FLAC asli) | 48000 | 48000 | **no** | **yes** (setelah volume 0 dB) | 0 |
+> | 48k/24 (FLAC asli) | 48000 | 48000 | no | no (volume matrix bukan 0 dB) | 0 |
+> | 88.2k/24, 96k/24, 176.4k/24, 192k/24 | 88200-192000 | 48000 | yes | no | 0 |
+> | 352.8k/24 (Uriah Heep) | 352800 | 48000 | yes | no | 0 (111 frame hanya transien awal) |
+> | MP3 320k (Anika) | 44100 | 48000 | yes | no | 0 |
+> | CUE single-image (The Doors) + CUE sintetis | 44100 | 48000 | yes | no | 0 |
+> | mixed-rate 44.1k -> 96k | 44100/96000 | 48000 | yes | no | 0, track kedua tetap penuh 8 detik |
+> | DSD64 (DSF tone valid) | 2822400 | 48000 | yes | no | ~473k frame / 8 dtk (ring selalu 0) |
+> | DSD128 (2xHD asli) | 5644800 | 48000 | yes | no | ~646k frame / 8 dtk (ring selalu 0) |
+>
+> Catatan jujur:
+> - Device selalu 48 kHz karena AAudio/AudioFlinger adalah mixer. Satu-satunya kombinasi yang
+>   terbukti menyalakan BIT PERFECT adalah source 48k + volume 0 dB + limiter off.
+> - Clock terukur dari callback vs waktu dinding: rata-rata ~48-49 kHz dengan jitter ±2 kHz;
+>   cukup untuk mendeteksi kebohongan rate, bukan untuk kalibrasi ppm.
+> - **DSD belum layak di Android ini**: decimasi CIC + resample 705.6k -> 48k hanya memberi
+>   ~0.05-0.08 detik audio per detik waktu (10-25x lebih lambat dari realtime), baik DSD64 maupun
+>   DSD128. Log AAudio tidak melaporkan underrun karena callback selalu mengisi silence; counter
+>   `underrun_frames` engine yang jujur. Perlu optimasi DSD atau tombol DSD dimatikan dengan pesan
+>   jelas.
+> - Bluetooth output HP -> komputer jalan (dites pemilik), tapi headset Bluetooth tidak tersedia
+>   untuk uji media key fisik.
+> - USB DAC belum diuji (tidak ada perangkatnya).
+
+## Konsep AF## Konsep AF
 
 AudioFlow bukan jukebox, bukan playlist manager, dan bukan pengganti WinAmp/iTunes/Audirvana/Fidelia.
 Alasan dibuatnya: di player-player itu **waktu habisnya di nyusun playlist**, bukan di dengerin musik.

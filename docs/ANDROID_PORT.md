@@ -361,13 +361,34 @@ album (`elapsed_secs / duration_secs`). Diverifikasi di Redmi: bar mulus hampir 
 mentok di akhir, lalu reset di track berikutnya. Kalau nanti mau progress album, yang harus diganti
 adalah sumber angka bar-nya, bukan hanya ticks.
 
-### Fase 6 - Fidelity & latency (2-3 hari)
+### Fase 6 - Fidelity & latency - **matriks awal selesai (7 Des 2026)**
 
 - Ukur rate source vs device (`device_rate`, `resampled`), buffer AAudio, underrun, late callback
   di HP nyata. Emulator tidak bisa dipercaya untuk latency.
 - Uji 44.1/48/96/192, album campuran rate, DSD64, CUE, MP3.
 - Coba USB DAC/Bluetooth seadanya; catat angka jujur. Jangan klaim bit-perfect yang belum terbukti.
 - **DoD:** tabel angka di HANDOFF; lampu BIT PERFECT sesuai fakta.
+
+Status: library asli (GUDANG/MUSIC) dipilih per track dan diputar otomatis lewat WebView
+devtools; angka lengkap ada di HANDOFF. Ringkasnya:
+
+| Temuan | Hasil |
+| --- | --- |
+| Device rate | selalu **48000 Hz** (AAudio mixer) |
+| Source 48k | `resampled=false`; `bit_perfect=true` saat volume 0 dB (terbukti di 48k/16) |
+| Source 44.1-352.8k | `resampled=true`, BIT PERFECT mati (jujur) |
+| Underrun PCM/MP3/CUE/mixed | **0** semua rate 44.1k-352.8k |
+| Clock terukur | ~48 kHz (jitter ±2 kHz dari 524 sampel) |
+| Mixed-rate 44.1k -> 96k | transisi track penuh, tanpa putus |
+| DSD64 & DSD128 | **tidak realtime**: ring 0, posisi maju ~0.08/0.05 s per detik |
+| Bluetooth output (HP -> PC) | jalan |
+| BIT PERFECT saat DSD | mati |
+
+DSD gagal bukan karena SAF: header DSF asli ternyata tidak terbaca sama sekali. Parser diperbaiki
+di `crates/engine/src/dsd.rs` (chunk size mencakup id+size, body `fmt ` 40 byte, sampling frequency
+= bit rate DSD). Setelah fix, file terbaca dan diputar, tetapi decimasi + resample 705.6k -> 48k
+terlalu berat untuk CPU HP ini; ini perlu optimasi lanjutan atau keputusan menonaktifkan DSD di
+Android dengan pesan jujur.
 
 ### Fase 7 - Packaging & docs (1-2 hari)
 

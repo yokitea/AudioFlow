@@ -161,6 +161,28 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > diturunkan ke 36 karena SDK mesin ini hanya punya `android-36`; (4) port lama `0.1.0`/`1000`
 > dengan signature debug berbeda masih terpasang di device, jadi `adb install -r` ditolak - uninstall
 > dulu. Ini mengubah cara uji upgrade di Fase 7.
+>
+> **Update 7 Des 2026 (Android, Fase 3 - SAF + playback)**: shelf SAF jalan dan playback dari
+> `content://` sudah berbunyi benar di Redmi (Android 13, arm64). Yang terbukti: picker
+> `ACTION_OPEN_DOCUMENT_TREE` + persistable grant, tree walker (DocumentsContract), opener
+> `content://` dengan offset/length SAF, reel per folder, cover art (embedded FLAC art menang atas
+> file sibling sesuai aturan desktop), dan pemutaran album 44.1k/16. Tiga bug nyata ditemukan dan
+> diperbaiki:
+>
+> 1. **Label `document`**: track tanpa tag ALBUM memakai `path.parent().file_name()`; untuk URI
+>    SAF parent-nya literal `document`. Fallback itu sekarang hanya untuk path filesystem, dan
+>    nama folder tree dipakai sebagai label album.
+> 2. **AAudio membohongi rate**: device mengklaim 192 kHz (bahkan `default_output_config` bilang
+>    begitu) sementara clock hardware 48 kHz -> slow motion + underrun. `plan()` di Android sekarang
+>    hanya mempertimbangkan range yang mencakup rate default device, dan `plan_pinned()` tidak
+>    menimpa clock hasil pengukuran.
+> 3. **Buffer + debug build**: period 1024 frame (~43 ms buffer) terlalu tipis; Android sekarang
+>    `DEVICE_PERIOD_FRAMES = 4096` (~170 ms buffer), dan dependency + engine dioptimasi
+>    (`opt-level = 2`) di profil dev. Redmi menghasilkan ~268 underrun/20 dtk sebelum, 0 setelah.
+>
+> Clock device kini diukur dari frame callback vs waktu dinding (`callback clock: N Hz measured`),
+> bukan dari klaim backend. Belum diuji: 192k/24 setelah optimasi, headset/Bluetooth/USB DAC, dan
+> reboot penuh (force-close + relaunch sudah lolos).
 
 ## Konsep AF
 

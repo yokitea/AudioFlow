@@ -982,6 +982,10 @@ struct Callback {
     /// Transport state at the previous callback. Used to restart the lateness clock on PLAY, so a
     /// pause of five seconds is not reported as a five-second late callback.
     was_playing: bool,
+    /// Real clock estimate: frames consumed over wall time. AAudio's advertised rate is a
+    /// request, not a fact, so this is what tells the truth on a device that lies.
+    meas_start: std::time::Instant,
+    meas_frames: u64,
 }
 
 impl Callback {
@@ -993,6 +997,8 @@ impl Callback {
             first: true,
             flush_gen: 0,
             was_playing: false,
+            meas_start: std::time::Instant::now(),
+            meas_frames: 0,
         }
     }
 }
@@ -1023,6 +1029,24 @@ fn callback<T>(
     if cb.was_playing != (transport == Transport::Playing) {
         cb.first = true;
         cb.was_playing = transport == Transport::Playing;
+        cb.meas_frames = 0;
+        cb.meas_start = now;
+    }
+    // What the hardware really consumes per second, as opposed to what the backend advertises.
+    // A Redmi claimed 192 kHz and ran 48 kHz; if it ever claims 48 and runs 44.1, this is the line
+    // that shows it instead of a vague "sounds slow".
+    if transport == Transport::Playing {
+        cb.meas_frames += need as u64;
+        let elapsed = now.duration_since(cb.meas_start);
+        if elapsed >= std::time::Duration::from_secs(2) {
+            log::info!(
+                "callback clock: {:.0} Hz measured, {} Hz requested",
+                cb.meas_frames as f64 / elapsed.as_secs_f64(),
+                rate
+            );
+            cb.meas_frames = 0;
+            cb.meas_start = now;
+        }
     }
     if cb.first {
         cb.first = false;

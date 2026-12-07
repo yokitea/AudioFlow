@@ -261,7 +261,7 @@ Status 7 Des 2026 - **kode selesai, verifikasi device sebagian**:
 | Opener `content://` (detachFd + offset/length) | ✅ `SAF open ok` untuk FLAC |
 | Reel dari SAF | ✅ `1 reel(s)` per album, shelf menampilkan Dream Express 1/4/3 (nama folder, bukan `document`) |
 | Shelf saat startup (grant masih ada) | ✅ scan otomatis setelah relaunch |
-| Playback dari SAF | ⏳ belum diuji di device |
+| Playback dari SAF | ✅ Dream Express 4 (44.1k/16) bersih setelah fix rate/buffer/optimasi |
 | Cover art SAF | ⏳ belum diuji (album uji belum punya cover) |
 | Force-close/reboot | ⏳ belum diuji penuh |
 
@@ -283,6 +283,17 @@ Temuan penting saat implementasi:
   hanya untuk path filesystem; nama folder SAF dipakai untuk album.
 - Nama folder tree diambil dari segmen terakhir document id (`primary:Music/Artist/Album` ->
   `Album`), bukan seluruh id.
+- **AAudio membohongi rate**: device mengklaim mendukung 192 kHz (dan `default_output_config`
+  pun bisa bilang 192 kHz) tapi jam hardware jalan 48 kHz -> pitch turun dan underrun. Di Android,
+  `plan()` sekarang menolak range yang tidak mencakup rate default device (bukan meng-clamp, karena
+  skor menyukai rate tinggi) dan `plan_pinned()` tidak menimpa clock hasil ukur.
+- **Buffer terlalu tipis**: period 1024 frame (~21 ms @48k, buffer ~43 ms) membuat Redmi underrun
+  terus bahkan untuk 44.1k/16. Android memakai `DEVICE_PERIOD_FRAMES = 4096` (~85 ms period, ~170 ms
+  buffer); desktop tetap 1024.
+- **Debug build tidak sanggup realtime**: decode/resample tanpa optimasi menyebabkan ~268 underrun
+  per 20 detik. `[profile.dev.package."*"]` dan `audioflow-engine` sekarang `opt-level = 2`.
+- Clock device sekarang **diukur** dari frame callback vs waktu dinding (`callback clock: N Hz
+  measured`), bukan dibaca dari klaim backend. Hasil akhir di Redmi: ~48.0 kHz terukur, 0 underrun.
 
 ### Fase 4 - Playback lifecycle (3-5 hari, terberat)
 

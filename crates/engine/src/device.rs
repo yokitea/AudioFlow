@@ -25,7 +25,16 @@ use crate::model::{BitDepth, Hertz};
 /// ring had been flushed. cpal sets period = this and buffer = 2 periods, so 1024 gives a ~23 ms
 /// period and a ~46 ms buffer at 44.1 kHz - small enough to stay in sync, large enough that the
 /// 250 ms read-ahead ring, not the device, absorbs disk jitter.
+#[cfg(not(target_os = "android"))]
 pub const DEVICE_PERIOD_FRAMES: u32 = 1024;
+
+/// Android's AAudio path runs through AudioFlinger and is scheduled by a shared system, not by a
+/// dedicated DAC callback. With 1024 frames (~21 ms at 48 kHz, two periods ~43 ms) a Redmi
+/// underran continuously even on 44.1/16 FLAC, and the worst late callback was 85 ms. 4096 frames
+/// gives ~85 ms per period and ~170 ms of buffer: still far below the 250 ms read-ahead ring, and
+/// enough to stop the mixer from starving while a debug build decodes.
+#[cfg(target_os = "android")]
+pub const DEVICE_PERIOD_FRAMES: u32 = 4096;
 
 /// A device as the UI sees it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +116,7 @@ fn rates_in(min: Hertz, max: Hertz) -> Vec<Hertz> {
 ///
 /// An earlier draft skipped all of this and used the host's default configuration, which on a
 /// machine idling at 44.1 kHz turned every 192 kHz FLAC into a 640:147 resample.
+#[cfg_attr(target_os = "android", allow(dead_code))] // Android never matches the source rate
 fn best_fallback_rate(candidates: &[Hertz], source: Hertz) -> Option<Hertz> {
     fn family(r: Hertz) -> Hertz {
         if r.is_multiple_of(44100) {
@@ -417,6 +427,26 @@ impl Devices {
             }
             let min = c.min_sample_rate();
             let max = c.max_sample_rate();
+            // Android's AAudio is a mixer on top of AudioFlinger. Its advertised range is not a
+            // promise that the hardware clock follows the requested rate: a Redmi accepted
+            // 192 kHz for a 192 kHz FLAC and then ran the clock at 48 kHz, which plays the file
+            // in slow motion. Pin the stream to the device's own default rate and let the
+            // resampler do the conversion; a bit-perfect path is not available through AAudio.
+            #[cfg(target_os = "android")]
+            let (rate, exact) = {
+                let desired = device
+                    .default_output_config()
+                    .map(|d| d.sample_rate())
+                    .unwrap_or(48_000);
+                // Clamping would pick a range's minimum (96/192 kHz) and the scorer prefers high
+                // rates, undoing this decision. A range that cannot carry the device rate is not
+                // a candidate.
+                if desired < min || desired > max {
+                    continue;
+                }
+                (desired, desired == source_rate)
+            };
+            #[cfg(not(target_os = "android"))]
             let (rate, exact) = if source_rate >= min && source_rate <= max {
                 (source_rate, true)
             } else {
@@ -448,6 +478,13 @@ impl Devices {
             Some((_, c, _)) => c,
             None => usable_default_config(&device, &cfgs, source_channels)?,
         };
+        #[cfg(target_os = "android")]
+        log::info!(
+            "android plan: device default {:?} Hz, chosen {} Hz/{} ch",
+            device.default_output_config().map(|c| c.sample_rate()),
+            chosen.sample_rate(),
+            chosen.channels()
+        );
         let plan = make_plan(&device, id, desc_name, &chosen, source_rate, bits);
         Ok(plan)
     }
@@ -497,6 +534,10 @@ impl Devices {
             .map(|d| d.name().to_string())
             .unwrap_or_else(|_| "output".into());
         let id = device.id().map(|i| i.to_string()).unwrap_or_default();
+
+        // `rate` here is the measured hardware clock, which is exactly what Android gets wrong
+        // when it advertises a range it cannot run. Keep it; do not replace it with the device's
+        // advertised default.
 
         // Prefer a supported configuration that can carry the pinned rate with the source's channel
         // count. Rank formats as well as channels: taking the first range used to pick F64 on a

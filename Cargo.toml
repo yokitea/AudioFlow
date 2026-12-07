@@ -29,3 +29,13 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "abort"
+
+# A debug build still has to keep up with the audio device. Unoptimised symphonia
+# decode plus the resampler could not sustain realtime on an Android phone and
+# the stream underran continuously. Optimise dependencies and the engine; the app
+# shell keeps full debug info.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev.package.audioflow-engine]
+opt-level = 2

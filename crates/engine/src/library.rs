@@ -941,6 +941,35 @@ pub fn cover(dir: &Path) -> Option<(String, Vec<u8>)> {
 }
 
 fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<()> {
+    let label = dir
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| dir.to_string_lossy().into_owned());
+    build_reel(label, dir.to_string_lossy().into_owned(), files, out)
+}
+
+/// Same reel assembly as `push_reel`, but the label and identity come as strings.
+///
+/// Android's SAF hands us `content://` URIs rather than walkable directories. The app walker
+/// decides which URIs belong to one album; the engine still owns tag reading, geometry and the
+/// gapless frame plan. Nothing here touches the filesystem.
+pub fn album_from_paths(paths: Vec<String>, folder_name: String) -> Result<Vec<Reel>> {
+    let mut files: Vec<PathBuf> = paths
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|p| accepted(p))
+        .collect();
+    let mut out = Vec::new();
+    build_reel(folder_name.clone(), folder_name, &mut files, &mut out)?;
+    Ok(out)
+}
+
+fn build_reel(
+    folder_name: String,
+    dir: String,
+    files: &mut [PathBuf],
+    out: &mut Vec<Reel>,
+) -> Result<()> {
     files.sort();
     let mut ts: Vec<TrackInfo> = Vec::with_capacity(files.len());
     for (i, f) in files.iter().enumerate() {
@@ -956,17 +985,32 @@ fn push_reel(dir: &Path, files: &mut [PathBuf], out: &mut Vec<Reel>) -> Result<(
     }
 
     sort_tracks(&mut ts);
-
-    let folder_name = dir
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| dir.to_string_lossy().into_owned());
-    out.push(reel_from_tracks(
-        folder_name,
-        dir.to_string_lossy().into_owned(),
-        ts,
-    ));
+    out.push(reel_from_tracks(folder_name, dir, ts));
     Ok(())
+}
+
+/// Embedded cover art from already-read bytes, for providers that cannot be walked as a path.
+pub fn cover_from_bytes(bytes: &[u8]) -> Option<(String, Vec<u8>)> {
+    let tagged = Probe::new(std::io::Cursor::new(bytes))
+        .guess_file_type()
+        .ok()?
+        .read()
+        .ok()?;
+    for tag in tagged.tags() {
+        let Some(pic) = tag.pictures().first() else {
+            continue;
+        };
+        let data = pic.data();
+        if data.is_empty() {
+            continue;
+        }
+        let mime = pic
+            .mime_type()
+            .map(|m| m.as_str().to_string())
+            .unwrap_or_else(|| "image/jpeg".to_string());
+        return Some((mime, data.to_vec()));
+    }
+    None
 }
 
 /// Order by disc, then track number, then address. Filenames in a real rip start 01..10, which is

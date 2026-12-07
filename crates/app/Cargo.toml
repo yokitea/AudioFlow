@@ -28,6 +28,10 @@ tokio = { version = "1", features = ["sync"] }
 audioflow-engine = { path = "../engine", version = "0.1.1" }
 
 # MPRIS (media keys, panel widgets) speaks D-Bus, which only exists on Linux here; see mpris.rs.
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.22.4"
+ndk-context = "0.1.1"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5"
 

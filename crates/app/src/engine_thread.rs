@@ -20,7 +20,9 @@ use std::thread::JoinHandle;
 use tauri::Emitter;
 
 use audioflow_engine::device::DeviceInfo;
-use audioflow_engine::library::{album, Reel};
+#[cfg(desktop)]
+use audioflow_engine::library::album;
+use audioflow_engine::library::Reel;
 use audioflow_engine::model::{DeckState, EngineConfig, Meters, TrackInfo, TIME_BUCKETS};
 use audioflow_engine::Player;
 
@@ -44,12 +46,14 @@ pub enum Req {
     /// Listening volume in dB, attenuation only.
     SetVolume(f32),
     /// What the desktop (MPRIS) needs to describe the deck: names, position, capabilities.
+    #[cfg_attr(mobile, allow(dead_code))]
     NowPlaying,
     Snapshot,
     Shutdown,
 }
 
 /// One answer to [`Req::NowPlaying`], in the shapes MPRIS wants.
+#[cfg_attr(mobile, allow(dead_code))]
 #[derive(Clone)]
 pub struct NowPlaying {
     pub album: String,
@@ -75,6 +79,7 @@ pub enum Resp {
     /// instead of guessing from "is_default" (which is the OS default, not this app's choice).
     Devices(Vec<DeviceInfo>, String),
     State(Box<DeckState>, Box<Meters>),
+    #[cfg_attr(mobile, allow(dead_code))]
     NowPlaying(NowPlaying),
     Err(String),
 }
@@ -146,8 +151,14 @@ impl EngineHandle {
 
     /// Read `dirs` on a worker thread. Never runs on the engine thread: the first folder may be on
     /// a spindle that has to spin up, and transport controls must not wait for it.
+    #[cfg(desktop)]
     pub fn scan(&self, app: tauri::AppHandle, dirs: Vec<String>) {
         start_shelf(app, self.proxy.tx.clone(), dirs);
+    }
+
+    #[cfg(mobile)]
+    pub fn scan_saf(&self, app: tauri::AppHandle, roots: Vec<String>) {
+        saf_shelf(app, self.proxy.tx.clone(), roots);
     }
 
     pub fn shutdown(&self) {
@@ -408,6 +419,7 @@ fn handle(req: Req, p: &mut Player, reels: &mut Vec<Reel>, loaded: &mut Option<u
 /// reads, so the first record is on screen in well under a second even if the shelf has ten and
 /// the drive is spinning up. There is no recursive walk anywhere in this app on purpose — see
 /// `library::album`.
+#[cfg(desktop)]
 fn start_shelf(app: tauri::AppHandle, tx: Sender<Packet>, dirs: Vec<String>) {
     std::thread::spawn(move || {
         // Clearing the shelf is a scan of zero folders: say so once, or the deck keeps showing the
@@ -427,6 +439,7 @@ fn start_shelf(app: tauri::AppHandle, tx: Sender<Packet>, dirs: Vec<String>) {
     });
 }
 
+#[cfg(desktop)]
 fn desktop_shelf(app: &tauri::AppHandle, tx: &Sender<Packet>, dirs: &[String]) {
     let t0 = std::time::Instant::now();
     let mut all: Vec<Reel> = Vec::new();
@@ -470,4 +483,47 @@ fn desktop_shelf(app: &tauri::AppHandle, tx: &Sender<Packet>, dirs: &[String]) {
             }),
         );
     }
+}
+
+#[cfg(mobile)]
+fn saf_shelf(app: tauri::AppHandle, tx: Sender<Packet>, roots: Vec<String>) {
+    std::thread::spawn(move || {
+        let t0 = std::time::Instant::now();
+        if roots.is_empty() {
+            let _ = tx.send(Packet {
+                req: Req::SetReels(Vec::new()),
+                reply: None,
+            });
+            let _ = app.emit(
+                "audioflow://reels",
+                serde_json::json!({"albums": 0, "tracks": 0, "seconds": 0.0, "reels": []}),
+            );
+            return;
+        }
+        let mut all: Vec<Reel> = Vec::new();
+        for root in roots {
+            match crate::album_folder::reels_for_tree(&root) {
+                Ok(mut v) => all.append(&mut v),
+                Err(e) => {
+                    let _ = app.emit(
+                        "audioflow://scan",
+                        serde_json::json!({"state": "error", "folder": root, "error": e}),
+                    );
+                }
+            }
+            let _ = tx.send(Packet {
+                req: Req::SetReels(all.clone()),
+                reply: None,
+            });
+            let _ = app.emit(
+                "audioflow://reels",
+                serde_json::json!({
+                    "albums": all.len(),
+                    "tracks": all.iter().map(|r| r.tracks.len()).sum::<usize>(),
+                    "seconds": t0.elapsed().as_secs_f64(),
+                    "reels": all,
+                }),
+            );
+        }
+    });
 }

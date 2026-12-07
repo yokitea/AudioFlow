@@ -13,17 +13,23 @@
 //!
 //! The desktop `main.rs` is a thin wrapper around `run()`.
 
+#[cfg(mobile)]
+mod album_folder;
 mod engine_thread;
 #[cfg(target_os = "linux")]
 mod mpris;
 #[cfg(target_os = "macos")]
 mod now_playing;
+#[cfg(mobile)]
+mod saf;
 
 use engine_thread::{EngineHandle, EngineProxy, Req, Resp};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 #[cfg(desktop)]
 use tauri::menu::{Menu, PredefinedMenuItem, Submenu};
+#[cfg(mobile)]
+use tauri::Emitter as _;
 use tauri::{AppHandle, Manager, State};
 
 use audioflow_engine::model::{DeckState, EngineConfig, Meters};
@@ -133,7 +139,24 @@ async fn save_prefs(app: AppHandle, prefs: Prefs) -> Result<(), String> {
 async fn load_prefs(app: AppHandle) -> Option<Prefs> {
     let p = prefs_path(&app).ok()?;
     let body = std::fs::read_to_string(p).ok()?;
-    serde_json::from_str(&body).ok()
+    #[allow(unused_mut)]
+    let mut prefs: Prefs = serde_json::from_str(&body).ok()?;
+    #[cfg(mobile)]
+    {
+        let valid = album_folder::valid_roots(prefs.shelf.clone());
+        if valid.len() != prefs.shelf.len() {
+            let _ = app.emit(
+                "audioflow://scan",
+                serde_json::json!({
+                    "state": "skipped",
+                    "folder": "shelf",
+                    "note": "Beberapa folder SAF kehilangan izin dan dibuang dari shelf",
+                }),
+            );
+            prefs.shelf = valid;
+        }
+    }
+    Some(prefs)
 }
 
 /// The folder to read on launch, if the environment says so.
@@ -178,14 +201,26 @@ async fn pick_album_folders(app: AppHandle) -> Result<Vec<String>, String> {
     rx.await.map_err(|e| format!("picker closed: {e}"))
 }
 
-/// Android gets its folder picker from SAF in Fase 3. Until then keep the command
-/// present so the shared UI can call it and show an honest error instead of crashing.
+/// SAF tree picker. The Kotlin bridge launches `ACTION_OPEN_DOCUMENT_TREE` and
+/// calls back into Rust with a persistable `content://` URI.
 #[cfg(mobile)]
 #[tauri::command]
 async fn pick_album_folders(_app: AppHandle) -> Result<Vec<String>, String> {
-    Err("SAF folder picker belum tersedia (Android Fase 3)".to_string())
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    saf::arm_pick(tx);
+    tauri::async_runtime::spawn_blocking(|| saf::pick_tree())
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    let uri = rx.await.map_err(|e| format!("picker closed: {e}"))?;
+    if uri.is_empty() {
+        Ok(Vec::new())
+    } else {
+        Ok(vec![uri])
+    }
 }
 
+#[cfg(desktop)]
 #[tauri::command]
 async fn scan_shelf(
     app: AppHandle,
@@ -200,6 +235,22 @@ async fn scan_shelf(
     // An empty shelf is a legitimate request: it clears the deck. Only a picker that returned
     // nothing has to be rejected, and that call site checks `length` itself.
     h.scan(app, roots);
+    Ok(())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+async fn scan_shelf(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    roots: Vec<String>,
+) -> Result<(), String> {
+    let g = state
+        .engine
+        .lock()
+        .map_err(|_| "app state lock poisoned".to_string())?;
+    let h = g.as_ref().ok_or("engine thread not started")?;
+    h.scan_saf(app, roots);
     Ok(())
 }
 
@@ -234,6 +285,7 @@ async fn load_reel(state: State<'_, AppState>, index: usize) -> Result<(), Strin
 /// Front cover of an album folder as a data URL, or null when there is none. On demand: the deck
 /// asks when an album is selected, so megabyte covers never ride the shelf payload. Reading the
 /// file is blocking work, so it runs off the main thread like every other command.
+#[cfg(desktop)]
 #[tauri::command]
 async fn cover_art(dir: String) -> Result<Option<String>, String> {
     use base64::Engine as _;
@@ -247,6 +299,24 @@ async fn cover_art(dir: String) -> Result<Option<String>, String> {
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+async fn cover_art(dir: String) -> Result<Option<String>, String> {
+    use base64::Engine as _;
+    tauri::async_runtime::spawn_blocking(move || {
+        album_folder::cover_for_key(&dir).map(|opt| {
+            opt.map(|(mime, data)| {
+                format!(
+                    "data:{mime};base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(data)
+                )
+            })
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -355,6 +425,9 @@ pub fn run() {
             proxy: Mutex::new(None),
         })
         .setup(|app| {
+            // The engine's byte door must use content:// before any feeder thread starts.
+            #[cfg(mobile)]
+            saf::install();
             let handle = EngineHandle::spawn(app.handle().clone());
             let proxy = handle.proxy();
             {

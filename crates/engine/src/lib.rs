@@ -42,7 +42,9 @@ pub mod resampler;
 pub mod source;
 
 pub use error::{EngineError, Result};
-pub use library::{album as album_at, inspect as inspect_file, Reel};
+pub use library::{
+    album as album_at, album_from_paths, cover_from_bytes, inspect as inspect_file, Reel,
+};
 pub use meter::MeterCells;
 pub use model::{
     db_to_lin, lin_to_db, volume_db_clamped, BitDepth, Codec, DeckState, EngineConfig, Hertz,

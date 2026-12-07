@@ -259,7 +259,7 @@ Status 7 Des 2026 - **kode selesai, verifikasi device sebagian**:
 | Picker SAF + persistable grant | ✅ terbuka, `persisted permission` di log |
 | Tree walker (DocumentsContract) | ✅ 12/14/13 dokumen untuk Dream Express 1/4/3 |
 | Opener `content://` (detachFd + offset/length) | ✅ `SAF open ok` untuk FLAC |
-| Reel dari SAF | ✅ `1 reel(s)` per album, shelf menampilkan 3 album |
+| Reel dari SAF | ✅ `1 reel(s)` per album, shelf menampilkan Dream Express 1/4/3 (nama folder, bukan `document`) |
 | Shelf saat startup (grant masih ada) | ✅ scan otomatis setelah relaunch |
 | Playback dari SAF | ⏳ belum diuji di device |
 | Cover art SAF | ⏳ belum diuji (album uji belum punya cover) |
@@ -278,6 +278,11 @@ Temuan penting saat implementasi:
 - `AssetFileDescriptor.detachFd()` tidak ada; fd diambil dari `parcelFileDescriptor.detachFd()`.
 - `adb shell input` ditolak di device ini (`INJECT_EVENTS`), jadi langkah yang butuh tap harus
   manual.
+- Album URI sempat muncul sebagai `document`: `TrackInfo` tanpa tag ALBUM mengisi
+  `path.parent().file_name()`, dan parent URI SAF adalah literal `document`. Fallback itu sekarang
+  hanya untuk path filesystem; nama folder SAF dipakai untuk album.
+- Nama folder tree diambil dari segmen terakhir document id (`primary:Music/Artist/Album` ->
+  `Album`), bukan seluruh id.
 
 ### Fase 4 - Playback lifecycle (3-5 hari, terberat)
 

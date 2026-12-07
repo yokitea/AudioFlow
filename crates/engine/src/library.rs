@@ -210,8 +210,10 @@ pub fn inspect(path: &Path, index: u32) -> Result<TrackInfo> {
             .unwrap_or_default();
     }
     // Directory name as a last-resort album, which is how a folder of untagged FLACs usually
-    // reads on a real archive.
-    if info.album.is_empty() {
+    // reads on a real archive. A `content://` document URI is not a directory path: its parent
+    // segment is literally "document", which would become a fake album name. Leave the album
+    // empty there and let the caller supply the SAF folder name.
+    if info.album.is_empty() && !path.to_string_lossy().contains("://") {
         info.album = path
             .parent()
             .and_then(|p| p.file_name())

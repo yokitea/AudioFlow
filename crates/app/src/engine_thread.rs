@@ -511,6 +511,14 @@ fn saf_shelf(app: tauri::AppHandle, tx: Sender<Packet>, roots: Vec<String>) {
                     );
                 }
             }
+            for r in &all {
+                log::info!(
+                    "SAF reel album={:?} dir={:?} tracks={}",
+                    r.album,
+                    r.dir,
+                    r.tracks.len()
+                );
+            }
             let _ = tx.send(Packet {
                 req: Req::SetReels(all.clone()),
                 reply: None,

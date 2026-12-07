@@ -102,7 +102,9 @@ object SafBridge {
             } catch (e: IllegalArgumentException) {
                 return "[]"
             }
-        val rootFolder = root.lastPathSegment ?: "Album"
+        // Tree document ids look like "primary:Music/Artist/Album"; the last
+        // segment is the name a listener recognises.
+        val rootFolder = rootId.substringAfterLast('/').ifBlank { "Album" }
         val queue = ArrayDeque<Pair<String, String>>()
         queue.add(rootId to rootFolder)
         val columns =

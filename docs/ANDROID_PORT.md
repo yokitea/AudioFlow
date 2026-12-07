@@ -1,7 +1,9 @@
 # Android port plan - AudioFlow 0.1.1
 
 Status: **direncanakan, belum dimulai** (7 Des 2026). Dokumen ini sengaja disimpan di repo supaya
-bisa dieksekusi dari mesin mana pun - terutama Linux, yang sudah punya Android SDK/NDK/JDK.
+bisa dieksekusi dari mesin mana pun - terutama Linux. SDK/NDK sudah terpasang di mesin Linux utama,
+tapi audit 7 Des 2026 menemukan beberapa blocker environment (JDK, PATH, target dir) yang harus
+dibereskan sebelum Fase 0 - lihat "Perbaikan environment sebelum Fase 0".
 
 Aturan baca: plan ini memaku scope ke **parity 0.1.1**. Kalau suatu tugas tidak punya padanan di
 desktop, itu bukan tugas porting - itu 0.3.0 atau JukeFlow.
@@ -64,21 +66,48 @@ Jangan daur ulang template Gradle lama; versi Tauri/Gradle sudah bergerak.
 
 ## Lingkungan build
 
-### Linux (mesin yang sudah siap - pakai ini dulu)
+### Linux (mesin utama - Ubuntu 26.04.1 LTS, x86_64)
 
-Dari kerja sebelumnya di Ubuntu 26.04:
+Status dicek 7 Des 2026 secara read-only. Ini fakta mesin, bukan asumsi:
 
-- NDK pernah diekstrak ke `$ANDROID_HOME/ndk/android-ndk-r30-beta3`; **pakai NDK stable r28+**
-  kalau bisa (dukungan 16 KB page size untuk perangkat/Play modern).
-- command-line tools di `$ANDROID_HOME/cmdline-tools/latest`, platform 35/36, build-tools 35/36.
-- JDK 21 di `~/.local/jdk/jdk-21.0.13.1+2` (Gradle butuh JDK, bukan JRE).
-- Env `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `ANDROID_NDK_HOME`, `NDK_HOME`, `JAVA_HOME` ada di
-  `~/.config/environment.d/50-android-ndk.conf` dan `~/.profile`.
-- Repo ada di exFAT (`/run/media/scanflow/krupuk/AudioFlow`), jadi:
-  - `export CARGO_TARGET_DIR=$HOME/.cache/audioflow-target` (WAJIB, jangan di exFAT);
-  - Tauri/Gradle men-symlink `.so` ke `jniLibs`, exFAT tidak bisa symlink - pakai wrapper `ln`
-    yang fallback ke `cp` (`/tmp/opencode/bin/ln` di depan PATH).
-- `rustup target add aarch64-linux-android x86_64-linux-android`.
+| Item | Status | Catatan |
+| --- | --- | --- |
+| OS | OK | Ubuntu 26.04.1 LTS (Resolute Raccoon), x86_64 |
+| Android SDK | OK | `ANDROID_HOME=ANDROID_SDK_ROOT=/home/scanflow/Android/Sdk`; platform 35/36/37, build-tools 35/36/37 |
+| NDK | perlu dipin | `android-ndk-r30-beta3`; tetap target stable r28+ (16 KB page size) - jangan bergantung pada beta |
+| Rust targets | OK | `aarch64-linux-android` dan `x86_64-linux-android` sudah terpasang |
+| JDK | **BLOCKER** | `JAVA_HOME` unset; `java` di PATH = OpenJDK 25; `javac` tidak ada. Gradle butuh JDK 21, bukan JRE |
+| `sdkmanager` / `apksigner` / `zipalign` | **BLOCKER** | ada di SDK tapi tidak ada di PATH |
+| `CARGO_TARGET_DIR` | **BLOCKER** | unset; `target/` di repo exFAT sudah 19 GB |
+| Wrapper `ln` | **BLOCKER** | `/tmp/opencode/bin/ln` tidak ada |
+| Repo filesystem | perlu hati-hati | exFAT (`/dev/sda2`) - tidak bisa symlink |
+| Node/npm | OK | Node 22.23.5, npm tersedia |
+| Emulator / AVD | belum diverifikasi | `emulator` dan `system-images` ada, daftar AVD belum dicek |
+
+### Perbaikan environment sebelum Fase 0
+
+Urutan yang disarankan, semuanya di Linux dan sebelum menyentuh kode:
+
+1. **Pindahkan target dir keluar exFAT.** Arsipkan/hapus `target/` lama setelah dipastikan tidak
+   dibutuhkan, lalu set permanen di `~/.config/environment.d` atau profil shell:
+   `export CARGO_TARGET_DIR=$HOME/.cache/audioflow-target`.
+2. **JDK 21 + `JAVA_HOME`.** Pakai `~/.local/jdk/jdk-21.0.13.1+2` kalau masih ada; kalau tidak,
+   install JDK 21 dan arahkan `JAVA_HOME` ke situ. Jangan biarkan Gradle memakai JDK 25 default.
+3. **PATH tools SDK.** Tambahkan `$ANDROID_HOME/cmdline-tools/latest/bin`,
+   `$ANDROID_HOME/platform-tools`, dan `$ANDROID_HOME/build-tools/36.0.0` (sesuaikan versi).
+   Verifikasi `sdkmanager --version`, `apksigner --version`, dan `zipalign`.
+4. **Wrapper `ln` permanen.** Taruh di `tools/bin/ln` (repo) atau `~/.local/bin/ln`, bukan `/tmp`
+   yang hilang saat reboot. Isinya: coba `ln -s`, kalau gagal fallback ke `cp`. Pastikan ada di
+   depan PATH saat build.
+5. **Pin NDK.** Install NDK stable r28+ lewat `sdkmanager --install "ndk;<versi>"`, lalu update
+   `ANDROID_NDK_HOME` dan `NDK_HOME`.
+6. **Linker cargo.** Tambahkan konfigurasi target di `.cargo/config.toml` (linker NDK clang untuk
+   `aarch64-linux-android` dan `x86_64-linux-android`) supaya `cargo check/build` tidak menebak.
+7. **Verifikasi.** Setelah semua hijau: `cargo check -p audioflow-engine --target
+   aarch64-linux-android`, lalu `cargo tauri android init --ci`.
+
+Catatan: folder `.cargo/` di repo saat ini ada tapi tidak berisi konfigurasi, jadi poin 6 memang
+masih harus dibuat.
 
 ### macOS (belum siap)
 
@@ -116,8 +145,10 @@ ui/                       UI yang sama; EXCL disembunyikan di Android; drawer sh
 
 ## Fase eksekusi
 
-### Fase 0 - Toolchain & baseline (0,5-1 hari)
+### Fase 0 - Toolchain & baseline (0,5-1 hari, + waktu perbaikan environment)
 
+- **Prasyarat:** semua blocker di "Perbaikan environment sebelum Fase 0" sudah beres (JDK 21,
+  PATH SDK tools, `CARGO_TARGET_DIR`, wrapper `ln`, NDK stable, linker cargo).
 - Pastikan `main` hijau: `cargo fmt --check`, clippy workspace, engine tests.
 - Siapkan SDK/NDK/JDK (lihat bagian lingkungan), target Rust, `CARGO_TARGET_DIR`, wrapper `ln`.
 - **DoD:** `cargo check -p audioflow-engine --target aarch64-linux-android` hijau dengan backend
@@ -248,9 +279,14 @@ Estimasi total: **13-23 hari kerja**, risiko terbesar di Fase 1 dan 4.
 ## Langkah pertama saat eksekusi dimulai
 
 ```bash
-git worktree add /tmp/af-android-ref bf1b000^    # referensi bacaan saja
-rustup target add aarch64-linux-android x86_64-linux-android
+# 1. bereskan blocker environment dulu (lihat "Perbaikan environment sebelum Fase 0")
 export CARGO_TARGET_DIR=$HOME/.cache/audioflow-target
+# JDK 21 di JAVA_HOME, SDK tools di PATH, wrapper ln, NDK stable, linker cargo
+
+# 2. baseline
+git worktree add /tmp/af-android-ref bf1b000^    # referensi bacaan saja
+cargo fmt --check && cargo clippy --workspace --all-targets && cargo test -p audioflow-engine
 cargo check -p audioflow-engine --target aarch64-linux-android
-# lalu Fase 1: spike stereo sebelum menyentuh Tauri
+
+# 3. baru Fase 1: spike stereo sebelum menyentuh Tauri
 ```

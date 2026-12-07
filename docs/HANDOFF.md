@@ -183,6 +183,19 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > Clock device kini diukur dari frame callback vs waktu dinding (`callback clock: N Hz measured`),
 > bukan dari klaim backend. Belum diuji: 192k/24 setelah optimasi, headset/Bluetooth/USB DAC, dan
 > reboot penuh (force-close + relaunch sudah lolos).
+>
+> **Update 7 Des 2026 (Android, Fase 4-5)**: foreground playback service jalan. `PlaybackService`
+> (tipe `mediaPlayback`) memegang MediaSession + notifikasi MediaStyle (prev/play-pause/next),
+> audio focus (loss -> pause; gain tidak auto-resume), dan partial wake lock saat playing. Kotlin
+> meminta metadata tiap detik lewat `MediaBridge.requestNowPlaying()`; Rust menjawab dengan
+> `onNowPlaying(json)` termasuk cover art dari cache per reel. Transport dari notifikasi masuk lewat
+> `MediaBridge.onMediaAction()` -> engine thread yang sama; tidak ada JNI di audio callback.
+> Terverifikasi di Redmi: notifikasi + cover tampil di lock screen, prev/next dari lock screen
+> bekerja, playback tetap jalan saat layar mati (66 detik terukur: 33 sampel clock, 0 underrun),
+> dan Bluetooth output ke komputer juga jalan. Fase 5: `enableEdgeToEdge()` dihapus dan CSS
+> memakai `env(safe-area-inset-*)`, jadi header tidak lagi menabrak status bar; `EXCL`
+> disembunyikan di Android. Sisa: durasi 10 menit formal, tombol headset fisik, tinggi 360x640
+> (MIUI memblokir `wm size` dari adb), dan knob volume dengan jari.
 
 ## Konsep AF
 

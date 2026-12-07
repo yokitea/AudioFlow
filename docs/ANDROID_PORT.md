@@ -146,7 +146,7 @@ ui/                       UI yang sama; EXCL disembunyikan di Android; drawer sh
 
 ## Fase eksekusi
 
-### Fase 0 - Toolchain & baseline (0,5-1 hari, + waktu perbaikan environment)
+### Fase 0 - Toolchain & baseline - **SELESAI (7 Des 2026)**
 
 - **Prasyarat:** semua blocker di "Perbaikan environment sebelum Fase 0" sudah beres (JDK 21,
   PATH SDK tools, `CARGO_TARGET_DIR`, wrapper `ln`, NDK stable, linker cargo).
@@ -154,6 +154,19 @@ ui/                       UI yang sama; EXCL disembunyikan di Android; drawer sh
 - Siapkan SDK/NDK/JDK (lihat bagian lingkungan), target Rust, `CARGO_TARGET_DIR`, wrapper `ln`.
 - **DoD:** `cargo check -p audioflow-engine --target aarch64-linux-android` hijau dengan backend
   AAudio ter-compile.
+
+Hasil aktual:
+
+| Gate | Hasil |
+| --- | --- |
+| `cargo fmt --all --check` | hijau |
+| `cargo clippy --workspace --all-targets -- -D warnings` | hijau setelah perbaikan `mpris.rs:72` (`Value::from(v)` redundant) - commit `eada189` |
+| `cargo test -p audioflow-engine` | hijau: 12 unit + 9 integration passed; 3 FLAC-library test ignored (butuh `AUDIOFLOW_TEST_DIR`) |
+| `cargo check -p audioflow-engine --target aarch64-linux-android` | hijau (NDK r30 stable, `CARGO_TARGET_DIR` baru) |
+| Worktree referensi `bf1b000^` | `/tmp/opencode/af-android-ref` @ `72f2db6` |
+
+Catatan: 3 test ignored memang butuh folder FLAC nyata lewat `AUDIOFLOW_TEST_DIR`; bukan blocker
+Fase 0. Android check di atas tidak menjamin link APK - itu baru diuji Fase 2.
 
 ### Fase 1 - Spike audio & gerbang stereo (2-4 hari)
 

@@ -350,6 +350,7 @@ Status 7 Des 2026 - **sebagian selesai**:
 | `EXCL` disembunyikan | ✅ terverifikasi visual di drawer SHELF |
 | `app_info` = `android` | ✅ |
 | Knob volume dengan jari | ✅ angka berubah saat diputar dengan jari |
+| Ikon launcher | ✅ artwork desktop (adaptive icon, background `#63594B`) |
 
 Catatan: status bar tidak muncul di screenshot setelah `enableEdgeToEdge()` dihapus, tetapi header
 tidak lagi bertabrakan dengan jam/baterai; padding CSS tetap menjaga notch di perangkat lain.

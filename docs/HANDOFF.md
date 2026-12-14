@@ -256,7 +256,71 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > `apkanalyzer dex packages`. Asset rilis `AudioFlow_0.1.1_arm64.apk` sudah diganti dengan build
 > yang benar.
 
-## Konsep AF## Konsep AF
+> **Update 14 Des 2026 (Android, smoke test device — build 8 Des)**: APK release
+> `AudioFlow_0.1.1_arm64.apk` (build 8 Des 2026 dari kode saat itu: ikon launcher baru, AAudio
+> pinned ke device rate + buffer realtime, media keys) terpasang di device `thor` / 2203121C
+> (Xiaomi 12S Ultra, Android 15, HyperOS OS3.0.6.0) dan berjalan nyata:
+> - **Stereo hidup**: album Tracy Chapman 192k/24b dari SAF, `OUT 48000 Hz · 2ch`, VU L/R bergerak
+>   dengan nilai beda (−2.8 / −3.8 VU) — bukti di device, bukan cuma probe callback Fase 1.
+>   SHELF kebaca 11 track + artwork, `REEL CONTINUOUS`.
+> - **Tidak ada toast `InvalidState`** saat PLAY; logcat bersih dari error AAudio — fix
+>   double-`requestStart` terbukti di device.
+> - MediaSession terbaca SystemUI: artwork, metadata, tombol play/pause/next/prev, state `PLAYING`.
+> - Jebakan device: `adb install` diblokir `INSTALL_FAILED_USER_RESTRICTED` (toggle MIUI
+>   "Instal via USB" mati; kuncinya di Security Center, tidak bisa di-set lewat `settings`), dan
+>   `input keyevent` diblokir butuh "USB debugging (setelan keamanan)". Instalasi akhirnya lewat
+>   File Manager di HP (jalur yang sama untuk uji berikutnya).
+> - **Tombol lock screen/notifikasi lolos** (dibuktikan dari logcat): intent `ui:play`/`ui:next`/
+>   `ui:stop` diterima `PlaybackService` dari widget lock screen. PLAY 4× berturut-turut saat
+>   stream sudah jalan **tidak mengirim `requestStart` sama sekali** (no-op sesuai desain) dan
+>   nol `InvalidState` di log; STOP → `requestPause` bersih (STARTED→PAUSED→STOPPED), PLAY lagi →
+>   `requestStart` sekali `returned 0` → STARTED. Sebelum fix, tiap PLAY akan kirim `requestStart`
+>   ke stream STARTED dan memunculkan toast.
+> - **Route change ke Bluetooth lolos**: HP disambungkan ke komputer sebagai receiver A2DP
+>   (`scanflow-X99`, `90:DE:80:10:4B:0A`); rute berpindah, stream AAudio tetap `state:started`,
+>   playback lanjut (metadata + posisi jalan), nol error disconnect/`InvalidState`.
+>   Dynamic Island (home) + widget lock screen menampilkan judul/artwork/progress.
+> - Sinyal untuk Fase 6: `device late 3 (max 5475 ms)` di panel SIGNAL PATH (spike callback besar
+>   saat app start/layar mati); histogra `timing over N callbacks` menunjukkan 4 callback >250 ms
+>   dan 7 baca IO 20-50 ms — kecil tapi layak ditelusuri.
+> - **Belum diuji di device ini**: USB DAC, headset kabel 3.5mm, uji dengar terkontrol kiri/kanan,
+>   playback layar mati >1 jam. Uji dengar awal sudah dilakukan pemilik: speaker Wharfedale via
+>   A2DP ke komputer, suara bagus (bukan tes kanal formal, tapi jalur akustik end-to-end hidup).
+>
+> **Update 14 Des 2026 (transport STOP/PLAY + shelf)**: dua perubahan perilaku atas permintaan
+> pemilik, berlaku di semua platform (engine + UI bersama):
+>
+> - **STOP membekukan tape di posisinya; PLAY lanjut dari situ.** Sebelumnya STOP menyetel ulang
+>   counter ke 0 dan PLAY selalu membuka track 1. Sekarang STOP kedua di deck yang sudah stopped =
+>   **rewind** (counter ke 0, PLAY berikutnya mulai album dari atas). PLAY di akhir reel (Eof)
+>   tetap memutar ulang dari track 1. Implementasi: flag `rewound` di `Player` (`player.rs`);
+>   seek rewind-nya ikut PLAY berikutnya karena stream yang dipause tidak bisa meng-ack flush.
+>   Kontraknya dikunci unit test `play_continues_a_stopped_tape_except_after_a_rewind`.
+>   Ini **bukan** "resume" yang dilarang — tidak ada posisi yang disimpan antar-sesi.
+> - **Shelf: memilih album tidak lagi menutup drawer di HP.** Pilih album → drawer tetap terbuka
+>   (bisa pilih track dulu); drawer baru menutup saat track benar-benar diputar (`playTrack`).
+> - Bonus gate: clippy 1.99 menegur kode lama `saf.rs`/`lib.rs` (`io::Error::other`,
+>   `let_unit_value`, `needless_question_mark`, `redundant_closure`) — sudah diperbaiki;
+>   clippy Android `-D warnings` hijau lagi.
+> - APK release Android dibangun ulang dari kode ini (signed `CN=AudioFlow, OU=Mobile`), sha256
+>   `a556aa8bf583261fa3d712a685f588abd85cdbe7718e844436f8580b94265568`, 13324476 byte (13 MiB).
+>   `~/Downloads/AudioFlow-0.1.0-arm64-release.apk` (nama file warisan versi lama; isinya 0.1.1).
+> - **Terpasang dan diverifikasi dua device, 14 Des 2026.** Hasilnya dikonfirmasi pemilik:
+>   "sudah sesuai".
+>   - **Xiaomi 12S Ultra** (`thor` / 2203121C, Android 15): `app.audioflow.deck` ternyata **tidak
+>     terpasang** saat cek (bukan update, install baru). `adb install` diblokir lagi
+>     `INSTALL_FAILED_USER_RESTRICTED` — sama seperti jebakan di atas — jadi APK dikirim lewat
+>     `adb push` ke `/sdcard/Download/` lalu dipasang dari File Manager HP.
+>   - **Redmi 13C** (`gale` / 23106RN0DA, Android 13 / SDK 33, HyperOS V140, arm64-v8a):
+>     `adb install -r` **langsung `Success`** — toggle MIUI "Instal via USB" di HP ini sudah nyala,
+>     jadi jebakan USER_RESTRICTED tidak universal ke semua device Xiaomi. Engine naik bersih
+>     (`AudioFlow 0.1.1 — engine thread up`), nol error. `pm grant POST_NOTIFICATIONS` dari shell
+>     ditolak (`GRANT_RUNTIME_PERMISSIONS` milik shell tidak ada), jadi izin notifikasi harus
+>     di-Allow manual di dialog app.
+> - **Belum diuji dengan build ini**: USB DAC, headset kabel, uji kanal kiri/kanan formal, playback
+>   layar mati >1 jam, spike callback >250 ms (masih di Fase 6).
+
+## Konsep AF
 
 AudioFlow bukan jukebox, bukan playlist manager, dan bukan pengganti WinAmp/iTunes/Audirvana/Fidelia.
 Alasan dibuatnya: di player-player itu **waktu habisnya di nyusun playlist**, bukan di dengerin musik.
@@ -307,7 +371,9 @@ Perubahan yang **boleh** masuk AF setelah ini cuma dua, dan keduanya nggak mengu
    harus bilang jujur.
 
 **Dilarang** di AF: playlist, queue manual, shuffle, repeat, resume, sleep timer, atau antrean
-multi-reel. Itu semua JukeFlow / 0.3.0, bukan AF.
+multi-reel. Itu semua JukeFlow / 0.3.0, bukan AF. (*Resume* di sini = menyimpan posisi antar-sesi/
+antar-launch. STOP yang membekukan tape lalu PLAY meneruskannya adalah perilaku transport tape,
+bukan resume — lihat update 14 Des 2026.)
 
 ## Status
 

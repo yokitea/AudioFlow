@@ -24,12 +24,12 @@ static TREE_PICK: Mutex<Option<oneshot::Sender<String>>> = Mutex::new(None);
 static BRIDGE: Mutex<Option<usize>> = Mutex::new(None);
 
 fn io_err(e: JError) -> io::Error {
-    io::Error::new(io::ErrorKind::Other, e)
+    io::Error::other(e)
 }
 
 fn jcheck(env: &mut Env<'_>) -> JResult<()> {
     if env.exception_check() {
-        let _ = env.exception_describe();
+        env.exception_describe();
         env.exception_clear();
         // The variant is not important; clearing the exception is what keeps the
         // JVM from aborting the thread on detach.
@@ -42,10 +42,7 @@ fn jcheck(env: &mut Env<'_>) -> JResult<()> {
 pub(crate) fn attach<T>(f: impl FnOnce(&mut Env<'_>) -> JResult<T>) -> io::Result<T> {
     let ctx = ndk_context::android_context();
     if ctx.vm().is_null() || ctx.context().is_null() {
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            "Android JNI context is not initialized",
-        ));
+        return Err(io::Error::other("Android JNI context is not initialized"));
     }
     // SAFETY: the pointers come from ndk-glue/Tauri and stay valid for process life.
     let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) };
@@ -210,7 +207,7 @@ pub fn has_permission(uri: &str) -> io::Result<bool> {
             &[(&s).into()],
         )?;
         jcheck(env)?;
-        Ok(ok.z()?)
+        ok.z()
     })
 }
 

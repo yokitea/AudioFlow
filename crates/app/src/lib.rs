@@ -210,7 +210,7 @@ async fn pick_album_folders(app: AppHandle) -> Result<Vec<String>, String> {
 async fn pick_album_folders(_app: AppHandle) -> Result<Vec<String>, String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     saf::arm_pick(tx);
-    tauri::async_runtime::spawn_blocking(|| saf::pick_tree())
+    tauri::async_runtime::spawn_blocking(saf::pick_tree)
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;

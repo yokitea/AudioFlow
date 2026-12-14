@@ -32,6 +32,9 @@ pub struct Player {
     /// Whether the device stream is started right now, so a duplicate PLAY does not call `play()`
     /// on an already-running stream.
     stream_running: bool,
+    /// A stopped deck stopped again — the rewind. The counter is at the top of the reel and the
+    /// next PLAY starts the album over; a plain STOP instead freezes the tape where it is.
+    rewound: bool,
     /// Set by the stream's own error callback when the device reports something worse than an
     /// xrun (e.g. device disconnected).
     stream_fault: Arc<AtomicBool>,
@@ -76,6 +79,7 @@ impl Player {
             feeder: None,
             stream: None,
             stream_running: false,
+            rewound: false,
             stream_fault: Arc::new(AtomicBool::new(false)),
             plan: None,
             #[cfg(target_os = "macos")]
@@ -129,6 +133,7 @@ impl Player {
         }
         self.shutdown();
         self.reel = reel.to_vec();
+        self.rewound = false;
 
         let (rate, ch) = pipeline::reel_geometry(reel, None);
         let mut plan = self
@@ -400,12 +405,16 @@ impl Player {
             }
             self.load_reel(&reel)?;
         }
-        // PLAY at the end of the reel starts the album again; PLAY on a paused deck resumes where
-        // the tape stopped. Remembered before the transport moves, so a pipeline that has to be
+        // PLAY at the end of the reel starts the album again; PLAY on a stopped deck picks the
+        // tape up where STOP left it (the ring still holds the next frames), and PLAY on a paused
+        // deck resumes. Only a deck stopped twice — the rewind — or a tape sitting at the very top
+        // starts over. Remembered before the transport moves, so a pipeline that has to be
         // rebuilt comes back at the right spot.
-        let at_top = matches!(
-            self.status.as_ref().map(|s| s.transport()),
-            Some(Transport::Stopped) | Some(Transport::Eof) | None
+        let restart = play_restarts(
+            self.status
+                .as_ref()
+                .map(|s| (s.transport(), s.pos.load(Ordering::Relaxed))),
+            self.rewound,
         );
         if let Some(st) = self.status.as_ref() {
             // The consumer may run before the feeder has seen the seek below, and at the end of the
@@ -415,9 +424,12 @@ impl Player {
                 st.rewarm.store(true, Ordering::Relaxed);
             }
             match st.transport() {
-                Transport::Stopped | Transport::Eof => {
+                Transport::Stopped | Transport::Eof if restart => {
                     self.send(Cmd::Seek { track: 0, frame: 0 })?;
                 }
+                // Frozen mid-tape: no seek, no flush. The ring holds the very next frames after the
+                // counter, so the deck continues without a gap.
+                Transport::Stopped => {}
                 Transport::Paused => {
                     self.send(Cmd::Resume).ok();
                 }
@@ -425,13 +437,14 @@ impl Player {
             }
             st.set_transport(Transport::Playing);
         }
+        self.rewound = false;
         match self.start_stream() {
             Ok(()) => Ok(()),
             Err(first) => {
                 // The stream can die behind our back when a device disconnects or the route changes,
                 // so rebuild the pipeline at the same spot on the tape and try once more before
                 // blaming the listener for a device error.
-                let (track, frame) = if at_top {
+                let (track, frame) = if restart {
                     (0, 0)
                 } else {
                     self.current_position()
@@ -458,10 +471,20 @@ impl Player {
         Ok(())
     }
 
+    /// STOP freezes the tape where it is — the ring still holds the next frames, so PLAY picks it
+    /// up again instead of starting the album over. STOP on a stopped deck is the rewind: the
+    /// counter goes back to the top and the next PLAY opens track 1. The rewind is counter + flag
+    /// only; the seek itself travels with that PLAY, because a paused stream cannot acknowledge
+    /// the flush and the feeder would sit on it.
     pub fn stop(&mut self) -> Result<()> {
         if let Some(st) = self.status.as_ref() {
+            // A finished tape has nothing left to continue, so stopping it rewinds like a take
+            // whose reel has run out.
+            if st.transport() == Transport::Stopped || st.transport() == Transport::Eof {
+                self.rewound = true;
+                st.pos.store(0, Ordering::Relaxed);
+            }
             st.set_transport(Transport::Stopped);
-            st.pos.store(0, Ordering::Relaxed);
             st.reset_meters();
         }
         self.pause_stream();
@@ -481,6 +504,7 @@ impl Player {
             self.load_reel(&reel)?;
         }
         let track = track.min(self.reel.len().saturating_sub(1));
+        self.rewound = false;
         self.send(Cmd::Seek { track, frame })?;
         // The transport moves here, in the player, not in the feeder: one owner, and STOP can no
         // longer be undone by the seek it used to send.
@@ -969,6 +993,20 @@ where
     Ok(stream)
 }
 
+/// Whether PLAY starts the album over instead of picking the tape up again.
+///
+/// The transport and the counter say where the tape is; `rewound` marks the one gesture that
+/// means "back to the top" (STOP pressed on a deck that is already stopped). Everything else
+/// continues: a frozen deck still holds its next frames in the ring, a paused deck its place.
+fn play_restarts(transport: Option<(Transport, u64)>, rewound: bool) -> bool {
+    match transport {
+        None => true,
+        Some((Transport::Eof, _)) => true,
+        Some((Transport::Stopped, pos)) => rewound || pos == 0,
+        Some(_) => false,
+    }
+}
+
 /// The audio thread's own working set: conversion buffers and the callback clock. Owned by the
 /// cpal closure, so it is allocated once when the stream is built and never inside the callback.
 struct Callback {
@@ -1150,6 +1188,37 @@ fn callback<T>(
 mod tests {
     use super::*;
     use crate::pipeline::RingHandles;
+
+    /// STOP keeps the tape's place: PLAY continues from there. Only the rewind (STOP on an
+    /// already stopped deck), a tape at the top, or a finished reel starts the album over.
+    #[test]
+    fn play_continues_a_stopped_tape_except_after_a_rewind() {
+        assert!(play_restarts(None, false), "an empty deck starts the album");
+        assert!(
+            play_restarts(Some((Transport::Eof, 500)), false),
+            "a finished reel starts over"
+        );
+        assert!(
+            play_restarts(Some((Transport::Stopped, 0)), false),
+            "a tape at the top has nothing to continue"
+        );
+        assert!(
+            !play_restarts(Some((Transport::Stopped, 500)), false),
+            "a frozen tape continues where STOP left it"
+        );
+        assert!(
+            play_restarts(Some((Transport::Stopped, 500)), true),
+            "STOP twice is the rewind"
+        );
+        assert!(
+            !play_restarts(Some((Transport::Paused, 500)), false),
+            "pause resumes, never restarts"
+        );
+        assert!(
+            !play_restarts(Some((Transport::Playing, 0)), false),
+            "PLAY on a running deck touches nothing"
+        );
+    }
 
     /// The regression the flush handshake fixes. A seek used to drain `barrier - consumed`
     /// frames at the device's pace: with a 4096-frame ring that is eight silent periods before

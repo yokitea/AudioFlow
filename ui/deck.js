@@ -506,9 +506,9 @@
     state.selectedDir = r ? (r.dir || '') : '';
     renderAlbums();
     renderTracks();
-    // On a phone the drawer covered the deck. Choosing an album is the moment the listener wants
-    // to see the needles and the transport again.
-    if (window.matchMedia && window.matchMedia('(max-width: 700px)').matches) setShelfOpen(false);
+    // Choosing an album is not playing it: the drawer stays open so the listener can pick which
+    // track starts the reel. It closes when a track is actually played (see playTrack), which is
+    // the moment the needles and the transport should be visible again on a phone.
   }
 
   /// Index of the reel whose folder is `dir`, or -1. The shelf and the engine are re-read together,
@@ -565,6 +565,8 @@
     playTrack.at_album = state.album;
     playTrack.at_i = i;
     playTrack.at_ms = now;
+    // A track starting is the moment to show the deck again on a phone.
+    if (window.matchMedia && window.matchMedia('(max-width: 700px)').matches) setShelfOpen(false);
     var dir = r.dir || '';
     if (DEMO) { state.loadedDir = dir; demoLoad(i); return; }
     var seek = function () { return call('seek_track', { track: i, frame: 0 }); };

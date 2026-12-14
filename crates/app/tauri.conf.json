@@ -31,7 +31,7 @@
     "active": true,
     "android": {
       "minSdkVersion": 31,
-      "versionCode": 10101
+      "versionCode": 10102
     },
     "targets": [
       "app",

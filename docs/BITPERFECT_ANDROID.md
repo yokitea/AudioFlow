@@ -1,0 +1,200 @@
+# Bit-perfect di Android: opsi, bukti, dan rekomendasi untuk 0.3.0
+
+Riset untuk AudioFlow (engine Rust + cpal 0.18.2/AAudio, UI Tauri WebView).
+Perangkat uji: Redmi 13C (23106RN0DA, `gale`), Android 13 / SDK 33, arm64. Tidak ada USB DAC di mesin ini.
+
+# Ringkasan
+
+- **Di Redmi 13C, API sistem saat ini tidak menyediakan jalur bit-perfect.** Semua output thread AudioFlinger yang aktif bertipe `MIXER` pada 48 kHz (`adb shell dumpsys media.audio_flinger`). Konfigurasi vendor tidak berisi mixPort MMAP/NOIRQ, DIRECT, atau BIT_PERFECT (`/vendor/etc/audio_policy_configuration.xml`, `/vendor/etc/usb_audio_policy_configuration.xml`).
+- **AAudio `EXCLUSIVE` bukan jaminan.** Mode ini hanya benar-benar melewati mixer kalau data path MMAP aktif; kalau MMAP tidak tersedia, AAudio diam-diam memakai jalur legacy AudioFlinger. Request rate juga tidak menjamin clock hardware mengikuti.
+- **`AudioMixerAttributes` + `MIXER_BEHAVIOR_BIT_PERFECT` (API 34) adalah jalur sistem yang paling tegas**, tetapi hanya untuk output USB, butuh permission normal `MODIFY_AUDIO_SETTINGS`, dan hanya berfungsi kalau HAL AIDL menyediakan mixPort dengan `AUDIO_OUTPUT_FLAG_BIT_PERFECT`. Di Redmi 13C API itu belum ada (API 33) dan flag itu tidak ada di konfigurasi vendor.
+- **Untuk DSD, jalur realistis di sistem Android adalah DoP** (DSD dikemas dalam PCM 24-bit pada 176,4/352,8 kHz), bukan native DSD. Native DSD praktis menuntut driver USB sendiri.
+- **cpal 0.18.2 tidak mengekspos exclusive mode maupun readback rate/sharing mode.** Opsi Rust yang lebih tepat: Oboe (`oboe`/`oboe-sys`) atau FFI AAudio langsung lewat `ndk`/`ndk-sys`.
+- **Bluetooth tidak mungkin bit-perfect**: audio dikompresi codec A2DP (SBC/AAC/LDAC/aptX), lewat mixer dan kontrol volume framework.
+- **Rekomendasi 0.3.0:** perbaikan kecil dan jujur (request exclusive/low-latency, baca balik hasilnya, pilih device USB, tampilkan alasan), plus integrasi bit-perfect mixer attributes untuk Android 14+ bila ada DAC. Jangan menulis driver USB sendiri di 0.3.0.
+
+# Opsi
+
+**Baseline AudioFlow saat ini:** `crates/engine/src/device.rs` (`Devices::plan`) memaku rate Android ke rate default device dan mengomentari bahwa jalur bit-perfect tidak tersedia lewat AAudio; `DEVICE_PERIOD_FRAMES = 4096`. Lampu BIT PERFECT dihitung di `crates/engine/src/player.rs` dan `crates/engine/src/pipeline.rs` (`refresh_facts`) dari `needs_resample`, gain, volume, limiter, dan channel adaptation. `crates/engine/src/dsd.rs` selalu menurunkan DSD ke PCM. `docs/ANDROID_PORT.md` Fase 6 mencatat "Device rate: selalu 48000 Hz (AAudio mixer)".
+
+## 1. AAudio `AAUDIO_SHARING_MODE_EXCLUSIVE` + performance mode
+
+**Yang diklaim:** exclusive mode memberi akses eksklusif ke device dan melewati mixer, sehingga rate/format source bisa dipakai apa adanya.
+
+**Bukti:**
+
+- NDK `AAudio.h` (`AAudioStreamBuilder_setSharingMode`): default `AAUDIO_SHARING_MODE_SHARED`; "The requested sharing mode may not be available. The application can query for the actual mode after the stream is opened." (`~/Android/Sdk/ndk/android-ndk-r30-beta3/.../aaudio/AAudio.h`)
+- AOSP, *AAudio and MMAP* (https://source.android.com/docs/core/audio/aaudio): "In EXCLUSIVE mode ... client application code [writes] directly into a memory mapped buffer that is shared with the ALSA driver. In SHARED mode, the MMAP buffer is used by a mixer running in the AudioServer. In EXCLUSIVE mode, the latency is significantly less because the data bypasses the mixer."
+- Halaman yang sama: "AAudio will use the legacy AudioFlinger data path if MMAP is not supported or fails to open a stream." Properti `aaudio.mmap_policy`/`aaudio.mmap_exclusive_policy` mengatur ini; `aaudio.mmap_exclusive_policy=2` berarti "Allow EXCLUSIVE then fall back to SHARED".
+- Contoh profil MMAP di halaman AOSP justru dipaku ke satu rate: `<profile ... samplingRates="48000" .../>`. Jadi exclusive/MMAP **bukan** izin rate sembarang; rate harus ada di profil MMAP dan didukung HAL/driver.
+- Oboe, *Full Guide* (https://github.com/google/oboe/blob/main/docs/FullGuide.md): "Exclusive streams provide the lowest possible latency by bypassing the mixer stage, but they are also more likely to get disconnected ... Not all audio devices provide exclusive endpoints." Oboe juga menyatakan mode yang diminta tidak dijamin.
+- Performance mode juga hanya permintaan. `AAudio.h` (`AAudioStreamBuilder_setPerformanceMode`): "You may not get the mode you requested. You can call AAudioStream_getPerformanceMode() to find out the final mode." `LOW_LATENCY` memilih fast path kalau ada; fast path tetap sebuah mixer.
+- Konteks versi: AAudio ada sejak API 26 (Android 8.0); MMAP diperbaiki di Android 8.1 ("Enable the MMAP feature only on Android O MR1 or higher", halaman AOSP yang sama). Query/policy MMAP publik di NDK baru API 36 (`AAudio_setMMapPolicy`, `AAudioStream_isMMapUsed`), sedangkan hardware rate/format/channel query ada sejak API 34.
+- **Redmi 13C:** tidak ada mixPort `mmap_no_irq_out` di `/vendor/etc/audio_policy_configuration.xml` maupun `/vendor/etc/usb_audio_policy_configuration.xml` (hasil `grep -i mmap` kosong), dan properti `aaudio.mmap_policy`/`aaudio.mmap_exclusive_policy` tidak diset (`adb shell getprop` kosong). Tanpa profil MMAP, jalur exclusive/MMAP tidak bisa dibuka.
+
+**Kesimpulan:** exclusive + low-latency layak **dicoba**, tetapi bukan solusi bit-perfect yang bisa dijanjikan. Di Redmi 13C hasilnya hampir pasti fallback ke shared mixer. Rate yang benar-benar dipakai harus dibaca balik, bukan diasumsikan dari request.
+
+## 2. AudioTrack / AudioAttributes dengan output DIRECT
+
+**Bukti:**
+
+- `AUDIO_OUTPUT_FLAG_DIRECT` adalah flag internal server, bukan API publik. Halaman referensi publik `AudioManager` tidak memuat string `AUDIO_OUTPUT_FLAG` sama sekali (0 kemunculan).
+- AOSP `frameworks/av/media/libaudioclient/AudioTrack.cpp` (`AudioTrack::set`): direct dipaksa untuk non-linear PCM ("Not linear PCM, forcing to Direct Output") dan untuk `AUDIO_FLAG_HW_AV_SYNC`; "sample rate must be specified for direct outputs".
+- AOSP `frameworks/av/services/audioflinger/Threads.cpp`: `DirectOutputThread` membuat track dengan `AUDIO_OUTPUT_FLAG_DIRECT`. `Threads.h` (`PlaybackThread::hasMixer`): mixer hanya ada untuk tipe `MIXER`, `DUPLICATING`, `SPATIALIZER`; tipe `DIRECT` tidak punya AudioMixer.
+- `system/media/audio/include/system/audio.h` (`audio_output_is_mixed_output_flags`) menganggap `DIRECT`, `COMPRESS_OFFLOAD`, `HW_AV_SYNC`, `IEC958_NONAUDIO`, `DIRECT_PCM`, `GAPLESS_OFFLOAD`, dan `BIT_PERFECT` sebagai bukan mixed output.
+- Aplikasi hanya bisa meminta offload terkompresi: `AudioTrack.Builder.setOffloadedPlayback(boolean)` (API 29) mensyaratkan `USAGE_MEDIA` dan mengecek `AudioManager.isOffloadedPlaybackSupported`. Tidak ada method publik untuk meminta DIRECT pada PCM.
+- `AudioManager.getDirectPlaybackSupport(AudioFormat, AudioAttributes)` (API 33) hanya **melaporkan** dukungan; dokumentasinya: direct playback "will not be resampled, volume scaled, downmixed or mixed with other content by the framework. But it may be wrapped ... Note that the provided stream can still be re-encoded or mixed with other streams, if needed."
+- **Redmi 13C:** `dumpsys media.audio_policy` hanya menunjukkan `primary output` (PRIMARY|FAST), `deep_buffer`, `voip_rx`, dan `hifi_playback` (flags NONE untuk USB); tidak ada profil DIRECT. Di `/vendor/etc/audio_policy.conf` (legacy) DIRECT hanya ada untuk HDMI multichannel.
+
+**Kesimpulan:** DIRECT memang melewati mixer software, tetapi bukan tombol yang bisa ditekan aplikasi untuk PCM dan bukan jaminan bit-perfect (volume/effects/HAL masih bisa mengubah). Di Redmi 13C tidak ada profil DIRECT untuk speaker/USB, jadi opsi ini kosong di perangkat uji.
+
+## 3. `AudioMixerAttributes` (API 34) dan `MIXER_BEHAVIOR_BIT_PERFECT`
+
+**Bukti:**
+
+- `AudioMixerAttributes` (https://developer.android.com/reference/android/media/AudioMixerAttributes): `MIXER_BEHAVIOR_BIT_PERFECT` berarti "there will not be mixing happen, the audio data will be sent as is down to the HAL".
+- API level: `AudioMixerAttributes` dan `AudioManager.setPreferredMixerAttributes` `since="34"` (Android SDK `platforms/android-35/data/api-versions.xml`).
+- `AudioManager.setPreferredMixerAttributes(AudioAttributes, AudioDeviceInfo, AudioMixerAttributes)`: requires `Manifest.permission.MODIFY_AUDIO_SETTINGS`; hanya `USAGE_MEDIA`; "Currently, only USB device will be allowed"; format playback harus sama dengan format mixer.
+- Permission itu **normal**, bukan signature: AOSP `frameworks/base/core/res/AndroidManifest.xml` mendeklarasikan `MODIFY_AUDIO_SETTINGS` dengan `android:protectionLevel="normal"`. Jadi aplikasi biasa bisa memakainya (install-time grant), asalkan device-nya USB dan API 34+.
+- AOSP `AudioPolicyManager.cpp` (`setPreferredMixerAttributes`): menolak selain `AUDIO_USAGE_MEDIA` dan selain USB output. `getOutputForAttrInt` kemudian menandai `*isBitPerfect` hanya kalau config klien cocok dengan mixer attributes yang diset pemilik UID, lalu menambahkan `AUDIO_OUTPUT_FLAG_BIT_PERFECT`. Kalau bit-perfect mixer aktif, permintaan DIRECT justru ditolak ("reject direct request as bit-perfect mixer attributes is active").
+- AOSP, *Preferred mixer attributes on USB devices* (https://source.android.com/docs/core/audio/preferred-mixer-attr): fitur ini "improve the USB audio playback experience by letting apps set the audio format, channel mask, sample rate, and mixer behavior"; bit-perfect mode "supports encoded formats, such as MQA or DSD". Vendor requirement: mixPort dinamis di `usb_audio_policy_configuration.xml`; flag `AUDIO_OUTPUT_FLAG_BIT_PERFECT` hanya didukung di implementasi Audio HAL AIDL. "If the bit-perfect playback attribute is specified, the HAL must ensure that the audio stream is sent to the USB device without any modification, that is ... no volume scaling, sample rate conversion, or audio processing effects and must not be mixed in the DSP. In this case, the hardware controls the volume."
+- Halaman yang sama: preferred mixer attributes (non-bit-perfect) wajib untuk USB di Android 14; atribut bit-perfect **opsional**. Validasi bit-perfect memakai USB DAC yang mendukung MQA dan DSD over PCM.
+- **Redmi 13C:** SDK 33, jadi API 34 tidak ada. Konfigurasi USB-nya (`hifi_playback` dan `usb_device output`) tidak memakai `AUDIO_OUTPUT_FLAG_BIT_PERFECT`; `/vendor/etc/usb_audio_policy_configuration.xml` hanya memberi `AUDIO_OUTPUT_FLAG_FAST` pada `usb_device output`.
+
+**Kesimpulan:** ini adalah opsi sistem terbaik untuk bit-perfect PCM (dan DoP) ke USB DAC pada Android 14+, tetapi bukan untuk speaker internal dan tidak bisa dipakai di Redmi 13C sekarang. Perlu fallback bersih saat API/flag tidak tersedia.
+
+## 4. Jalur USB DAC, DoP, dan DSD native
+
+**Routing USB:**
+
+- Android mendeteksi USB audio class dan merutekan otomatis lewat audio policy; "Stereo content is played on the first two channels of the peripheral. There are no APIs specific to USB digital audio." (https://source.android.com/docs/core/audio/usb)
+- Dukungan host mode resmi untuk UAC1 subset: PCM 16/24/32-bit (24 bit left-justified di 32-bit word), rate 48, 44.1, 32, 24, 22.05, 16, 12, 11.025, 8 kHz, mono/stereo. UAC2 dan rate lebih tinggi bergantung implementasi HAL vendor ("Perusal ... may show additional code ... But this code has not been validated").
+- AAudio bisa memilih device berdasarkan id: `AAudioStreamBuilder_setDeviceId` ("The ID could be obtained from the Java AudioManager ... AudioDeviceInfo.getId()"), tetapi "It is possible that you may not get the device that you requested", jadi `AAudioStream_getDeviceId` harus dicek setelah open (`AAudio.h`).
+- **Redmi 13C:** `AudioDeviceInfo` USB tersedia di policy (`USB Device Out`, `USB Headset Out`), dengan profil dinamis; ada `hifi_playback` (primary) dan `usb_device output` (USB, FAST) yang keduanya bisa menuju USB. Tidak ada port BIT_PERFECT. Artinya DAC bisa dibuka pada rate tinggi, tetapi mixer/volume framework tetap di jalur.
+
+**UAPP dan driver sendiri:**
+
+- Halaman produk USB Audio Player PRO (https://www.extreamsd.com/index.php/products/usb-audio-player-pro): "when connecting ... to a USB DAC, USB Audio Player PRO will unleash the full power of the DAC, by using our custom developed USB audio driver. This bypasses the Android audio system completely ... playback up to 32-bit at 384kHz ... or even DSD."
+- Halaman yang sama: butuh perangkat dengan "support for isochronous USB transfers in the kernel". Ini konsisten dengan driver USB sendiri; API USB host publik Android mendokumentasikan bulk/control transfer (`UsbDeviceConnection.bulkTransfer`, `controlTransfer`) dan `UsbRequest`, tanpa menjanjikan isochronous.
+
+**DSD:**
+
+- DoP (DSD over PCM), https://dsd-guide.com/dop-open-standard: DSD64 dikirim sebagai PCM 24-bit 176,4 kHz; 8 bit MSB berisi marker bergantian `0x05`/`0xFA`; DSD128 memakai 352,8 kHz. DAC harus mengenali marker DoP.
+- DoP hanya utuh kalau jalur PCM-nya bit-perfect: tanpa volume scaling, SRC, mixing, atau DSP. Karena itu DoP bergantung pada bit-perfect mixer attributes (USB, API 34+) atau driver USB sendiri.
+- AAudio tidak punya format DSD: `AAudio.h` hanya mendaftar format PCM (I16, Float, I24_PACKED, I32, IEC61937, MP3, AAC ...). `AudioFormat.ENCODING_DSD` memang ada di Java, tetapi bukan jalur AAudio.
+- Native DSD di USB umumnya memerlukan alternate setting/format DSD spesifik DAC (sering vendor-specific) dan transfer isochronous mentah; driver USB Android standar tidak mengekspos ini.
+
+**Kesimpulan:** USB DAC lewat jalur sistem bisa high-res, tetapi bit-perfect hanya dengan bit-perfect mixer attributes (API 34+, HAL AIDL ber-flag) atau driver sendiri. DSD lewat sistem: DoP, bukan native, dan hanya bila PCM bit-perfect tersedia. USB DAC di Redmi 13C saat ini tidak bisa bit-perfect lewat sistem.
+
+## 5. cpal 0.18.2 dan opsi Rust
+
+**cpal 0.18.2 (source lokal `~/.cargo/registry/.../cpal-0.18.2`):**
+
+- `src/host/aaudio/mod.rs`, `configure_for_device()`: set `device_id(info.id)` (jika device spesifik), `sample_rate(config.sample_rate)`, buffer callback/capacity; **tidak pernah memanggil `sharing_mode()`**. Jadi default AAudio = SHARED.
+- `performance_mode(LowLatency)` hanya di dalam `#[cfg(feature = "realtime")]`. Workspace AudioFlow memakai `cpal = "0.18.2"` tanpa feature, dan `default = []`, jadi performance mode pun tidak diminta.
+- Format output yang didukung hanya `I16` dan `F32` (`build_output_stream_raw`); tidak ada I24/I32, padahal DoP butuh 24-bit.
+- `DeviceTrait::id()` berasal dari `AudioDeviceInfo.getId()` (`java_interface/devices_info.rs`), jadi pemilihan device USB **bisa** lewat cpal.
+- Setelah stream dibuka, cpal hanya membaca buffer capacity/frames per burst; tidak membaca `AAudioStream_getSampleRate`, `getSharingMode`, `getPerformanceMode`, atau `isMMapUsed`. cpal tidak bisa memberi tahu apakah rate dihormati.
+
+**Opsi Rust lain:**
+
+- `ndk` 0.9 (dipakai cpal): `AudioStreamBuilder::sharing_mode()`, `performance_mode()`, `device_id()`, `sample_rate()`; `AudioStream::sharing_mode()` untuk readback. Belum ada `getHardwareSampleRate`/`isMMapUsed` (binding ndk 0.9 lebih tua dari API 34/36).
+- `ndk-sys` + FFI langsung: kontrol penuh termasuk `AAudioStream_getHardwareSampleRate` (API 34) via `dlsym` agar aman di minSdk 31, `AAudioStream_isMMapUsed` (API 36), dan format `I24_PACKED`.
+- `oboe`/`oboe-sys` 0.6.1 (crates.io): Oboe C++ punya `setSharingMode`, `setPerformanceMode`, `setDeviceId`, `setFormatConversionAllowed`, `setChannelConversionAllowed`, `setSampleRateConversionQuality`, serta `getHardwareSampleRate/ChannelCount/Format`. `isMMapUsed` tersedia lewat AAudioExtensions (dlsym).
+
+**Kesimpulan:** untuk bit-perfect, cpal bukan backend yang cukup. Pilihan paling efisien: backend Android kecil berbasis Oboe, atau FFI AAudio langsung di crate engine dengan trait callback yang sama. FFI langsung menghindari C++ dan lebih mudah diaudit, tetapi menambah kode JNI/NDK.
+
+## 6. Deteksi kegagalan dan kejujuran UI
+
+**API yang bisa dipakai setelah stream dibuka:**
+
+| API | Menjawab | Catatan |
+| --- | --- | --- |
+| `AAudioStream_getSampleRate` (API 26) | rate stream yang dinegosiasikan | Bisa rate mixer, bukan hardware |
+| `AAudioStream_getHardwareSampleRate` (API 34) | rate hardware sebenarnya | Di Redmi API 33 tidak tersedia; panggil via dlsym |
+| `AAudioStream_getSharingMode` (API 26) | SHARED/EXCLUSIVE aktual | Bukan sekadar request |
+| `AAudioStream_getPerformanceMode` (API 26) | mode aktual | LOW_LATENCY tidak berarti bit-perfect |
+| `AAudioStream_isMMapUsed` (API 36 di header) | apakah MMAP/NOIRQ dipakai | Oboe memuat via dlsym; bisa dicoba di versi lama |
+| `AAudioStream_getFormat` / `getChannelCount` | format/channel stream | Bandingkan dengan hardware |
+| `AAudioStream_getHardwareFormat` / `getHardwareChannelCount` (API 34) | format/channel hardware | Konversi framework terdeteksi di sini |
+| `AAudioStream_getDeviceId` / `getDeviceIds` | device yang benar-benar dipakai | `getDeviceIds` API 36 |
+| `AAudioStream_getTimestamp` | posisi frame vs waktu monotonic | Untuk mengukur clock nyata |
+| `AAudioStream_getXRunCount` | underrun/overrun | Kesehatan stream |
+
+- `hasSystemMixer` **bukan API NDK publik**. Di `AAudio.h` NDK r30 tidak ada simbol itu, dan di source `frameworks/av/media/libaaudio` main juga tidak ditemukan (grep `SystemMixer` kosong). Jangan diandalkan; gunakan `getSharingMode` + `isMMapUsed` + rate hardware.
+- Java: `AudioManager.getDirectPlaybackSupport` (API 33), `AudioManager.getSupportedMixerAttributes(AudioDeviceInfo)` dan `getPreferredMixerAttributes` (API 34, USB), `AudioManager.getProperty(PROPERTY_OUTPUT_SAMPLE_RATE)`.
+- AudioFlow sudah punya pengukur clock dari callback vs wall time (`docs/ANDROID_PORT.md`, Fase 6: "Clock device sekarang diukur dari frame callback vs waktu dinding"). Ini justru satu-satunya deteksi jujur di Android 13.
+- Aturan UI yang disarankan: lampu BIT PERFECT hanya hijau kalau **semua** benar: rate source == rate stream, rate hardware == rate source (bila API tersedia), sharing mode EXCLUSIVE atau isMMapUsed true (atau mixer attributes bit-perfect aktif), format/channel tidak dikonversi, volume/trim 0 dB, limiter tidak aktif, dan clock terukur dalam toleransi. Kalau rate hardware tidak bisa dibaca (API < 34), tampilkan status "mixed/unknown" - jangan hijau.
+
+## 7. Bluetooth
+
+**Bukti:**
+
+- A2DP adalah profil Bluetooth dengan codec kompresi: Android mengekspos `SOURCE_CODEC_TYPE_SBC/AAC/APTX/LDAC/OPUS/LC3` (`BluetoothCodecConfig`), dan device output bertipe `AudioDeviceInfo.TYPE_BLUETOOTH_A2DP`.
+- Codec A2DP yang diekspos Android (SBC/AAC/LDAC/aptX/Opus/LC3) adalah codec kompresi; data PCM tidak dikirim apa adanya ke DAC headset. Bahkan codec lossless hipotetis tetap melewati mixer/volume framework ke rate codec.
+- `AudioMixerAttributes` bit-perfect hanya untuk USB (`AudioPolicyManager::setPreferredMixerAttributes` menolak non-USB). Jadi Bluetooth tidak punya jalur bit-perfect sistem.
+- SCO (telepon) lebih buruk: mono 8/16 kHz (profil `BT SCO` di `/vendor/etc/audio_policy_configuration.xml`).
+
+**Kesimpulan:** Bluetooth tidak mungkin bit-perfect. UI cukup menampilkan "BT codec" atau "mixed" dengan alasan singkat; jangan pernah menyalakan lampu BIT PERFECT di sana.
+
+## 8. Perbaikan kecil vs driver USB sendiri
+
+**Perbaikan kecil (API yang ada):**
+
+- Minta `EXCLUSIVE` + `LOW_LATENCY` saat membuka stream; baca balik `getSharingMode`, `getPerformanceMode`, `getSampleRate`, dan (bila ada) `getHardwareSampleRate`, `isMMapUsed`.
+- Pilih device USB berdasarkan id (sudah didukung cpal/AAudio), dan verifikasi `getDeviceId`.
+- Di Android 14+, set preferred mixer attributes bit-perfect untuk USB lewat Kotlin/JNI, lalu buka stream dengan format/rate yang sama dan `USAGE_MEDIA`.
+- Tampilkan alasan jujur: "mixer 48 kHz", "MMAP tidak tersedia", "rate hardware tidak diketahui", "BT codec".
+- Effort: hari sampai 1-2 minggu. Risiko: fallback diam-diam, disconnect exclusive, perbedaan vendor HAL. Hasil: bit-perfect hanya pada device/OS yang mendukung.
+
+**Driver USB sendiri:**
+
+- Buka USB device via `UsbManager`, ambil fd, klaim interface, detach kernel driver, lalu isochronous transfer dari native (libusb/usbfs). Ini yang dilakukan UAPP (`custom developed USB audio driver`, butuh kernel isochronous).
+- Butuh penanganan UAC1/UAC2 descriptors, feedback endpoint, clock recovery, alt setting DSD, permission USB, hotplug, dan power. Effort: minggu sampai bulan; risiko tinggi; hanya berguna kalau ada DAC fisik untuk diuji.
+- Hasil: satu-satunya jalur yang bisa menjamin PCM rate apa pun dan native DSD/DoP di semua DAC yang didukung.
+
+# Matriks perbandingan
+
+| Opsi | Effort | Risiko | Bit-perfect PCM | DSD | USB DAC | Catatan |
+| --- | --- | --- | --- | --- | --- | --- |
+| Status quo: pin rate device + SRC polyphase | rendah | rendah | tidak | selalu dikonversi ke PCM | high-res tapi mixed | Jujur, tetapi tidak ada kemajuan bit-perfect |
+| AAudio EXCLUSIVE + LOW_LATENCY (readback) | rendah-sedang | sedang | hanya bila MMAP + rate cocok | tidak | device bisa dipilih | Di Redmi 13C: fallback shared (tidak ada profil MMAP) |
+| `AudioMixerAttributes` BIT_PERFECT (API 34) | sedang | sedang-rendah | ya, USB saja | DoP; native tidak lewat AAudio | ya, bila HAL AIDL ber-flag | Redmi 13C API 33, tidak bisa diuji di sini |
+| DIRECT AudioTrack/offload | rendah | rendah | tidak otomatis | offload terkompresi | tergantung profil | Bukan API publik untuk PCM; tidak ada profil DIRECT di Redmi |
+| Driver USB sendiri (libusb/usbfs) | tinggi | tinggi | ya | native + DoP | ya | Butuh DAC fisik dan waktu besar |
+| Bluetooth A2DP | - | - | tidak mungkin | tidak | bukan USB | Codec lossy + mixer |
+
+# Rekomendasi untuk 0.3.0
+
+1. **Kerjakan lapisan "truth", bukan janji bit-perfect.** Tambahkan backend/probe Android yang membuka stream dengan `EXCLUSIVE` + `LOW_LATENCY` bila device mengiklankan dukungan, lalu **membaca balik** sharing mode, performance mode, stream rate, hardware rate (dlsym, API 34+), format/channel hardware, dan MMapUsed (dlsym). Kalau hasilnya tidak memenuhi kriteria bit-perfect, tutup stream dan kembali ke perilaku sekarang (pin rate device + SRC). Ini menjaga stabilitas 0.3.0.
+2. **Manfaatkan pemilihan device USB yang sudah ada di cpal/AAudio.** Pastikan device id diverifikasi setelah open, dan tampilkan nama device USB di UI.
+3. **Tambahkan integrasi `AudioMixerAttributes` BIT_PERFECT untuk Android 14+** lewat Kotlin/JNI (permission `MODIFY_AUDIO_SETTINGS` normal, hanya USB, `USAGE_MEDIA`, format harus sama). Jangan aktifkan kalau `getSupportedMixerAttributes` kosong atau flag BIT_PERFECT tidak ada. Karena Redmi 13C API 33, fitur ini harus di-gate `Build.VERSION.SDK_INT >= 34` dan tidak bisa diverifikasi di perangkat uji sekarang.
+4. **Jangan menulis driver USB sendiri di 0.3.0.** Itu proyek terpisah dengan kebutuhan hardware DAC; masukkan ke backlog 0.4+ hanya kalau target produk memang USB/DSD.
+5. **DSD tetap dikonversi ke PCM** sampai ada jalur DoP bit-perfect yang terverifikasi. Jangan menyalakan lampu untuk DSD. Bila kelak DoP diimplementasikan, butuh format 24-bit (bukan cpal I16/F32), rate 176,4/352,8 kHz, dan volume hardware (bukan software).
+6. **UI:** tampilkan tiga status: BIT PERFECT (semua syarat), MIXED (ada bukti mixer/konversi), UNKNOWN (API tidak bisa menjawab). Untuk Redmi 13C tanpa DAC, status yang benar adalah MIXED/UNKNOWN dengan alasan "AudioFlinger mixer 48 kHz; tidak ada MMAP/DIRECT/BIT_PERFECT port".
+
+# Rencana verifikasi di Redmi 13C tanpa DAC
+
+Semua langkah read-only; tidak perlu mengubah kode produksi.
+
+1. **Baseline konfigurasi (sudah dijalankan untuk dokumen ini):**
+   - `adb shell dumpsys media.audio_flinger`: catat output thread, tipe `MIXER`, "Sample rate: 48000 Hz", "HAL format ... PCM_32_BIT", "Processing format ... PCM_FLOAT".
+   - `adb shell dumpsys media.audio_policy`: catat mixPort `primary output` (44.1/48), `deep_buffer`, `hifi_playback` (dynamic, USB), `usb_device output` (FAST).
+   - `adb shell cat /vendor/etc/audio_policy_configuration.xml` dan `usb_audio_policy_configuration.xml`: pastikan tidak ada `mmap`, `DIRECT`, atau `BIT_PERFECT`.
+2. **Probe AAudio kecil** (bisa memakai `spikes/stereo-probe` yang sudah ada, atau probe baru tanpa menyentuh engine):
+   - Buka 4 kombinasi: default; EXCLUSIVE; LOW_LATENCY; EXCLUSIVE+LOW_LATENCY.
+   - Untuk tiap kombinasi, log: requested vs actual sharing mode, performance mode, `getSampleRate`, `getHardwareSampleRate` (dlsym; diharapkan `UNAVAILABLE` di API 33), `getFormat`, `getChannelCount`, `getDeviceId`, `isMMapUsed` (dlsym), `getFramesPerBurst`, buffer size.
+   - Mainkan nada L/R dan ukur clock callback vs wall time pada 44.1, 48, 96, 192 kHz. Deteksi "slow motion" seperti kasus FLAC 192k: stream menerima 192k tetapi clock terukur ~48k.
+3. **Query Java:** `AudioManager.getProperty(PROPERTY_OUTPUT_SAMPLE_RATE)`, `getDirectPlaybackSupport` untuk PCM 16/24/32 pada 44.1/48/96/192, dan `getDevices(GET_DEVICES_OUTPUTS)` (catat tipe/id USB).
+4. **Kriteria lulus untuk bit-perfect (tanpa DAC):** sharing mode EXCLUSIVE, isMMapUsed true, stream rate == source, hardware rate == source (tidak tersedia di API 33, jadi otomatis gagal/unknown), clock terukur == source, tidak ada konversi format/channel, volume 0 dB. **Ekspektasi: gagal** di Redmi 13C; hasil ini harus tercatat sebagai bukti, bukan bug.
+5. **Dengan DAC (nanti):** ulangi probe USB, cek `getSupportedMixerAttributes` (API 34+), coba `setPreferredMixerAttributes` BIT_PERFECT pada 44.1/48/96/176.4/192/352.8, lalu mainkan PCM dan DoP. Tanpa DAC, bagian ini ditandai "belum diverifikasi".
+
+# Yang masih belum pasti
+
+- Apakah AAudio `EXCLUSIVE` pada device lain benar-benar memberi rate source, atau hanya rate profil MMAP (contoh AOSP 48 kHz). Butuh probe di device yang punya MMAP.
+- Apakah `AAudioStream_getHardwareSampleRate` (API 34) ada sebagai simbol hidden di Android 13 dan bisa dipanggil via dlsym; belum diuji.
+- Apakah USB DAC di Redmi 13C akan membuka `hifi_playback` pada rate DAC dan apakah mixer tetap 48 kHz. Belum ada DAC.
+- Apakah `AUDIO_OUTPUT_FLAG_BIT_PERFECT` bisa ditambahkan lewat update firmware/vendor di Redmi 13C; saat ini tidak ada.
+- Dukungan native DSD per DAC (alternate setting, format vendor) dan apakah DoP 176,4/352,8 akan lewat HAL tanpa perubahan.
+- Apakah `oboe-sys` 0.6.1 cukup baru untuk hardware getters, atau lebih baik FFI langsung ke `ndk-sys`.
+- Perilaku `setPreferredMixerAttributes` pada device Android 14+ non-Pixel: fitur non-bit-perfect wajib, tetapi bit-perfect opsional, jadi dukungan nyata bervariasi per vendor.

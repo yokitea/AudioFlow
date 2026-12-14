@@ -198,3 +198,25 @@ Semua langkah read-only; tidak perlu mengubah kode produksi.
 - Dukungan native DSD per DAC (alternate setting, format vendor) dan apakah DoP 176,4/352,8 akan lewat HAL tanpa perubahan.
 - Apakah `oboe-sys` 0.6.1 cukup baru untuk hardware getters, atau lebih baik FFI langsung ke `ndk-sys`.
 - Perilaku `setPreferredMixerAttributes` pada device Android 14+ non-Pixel: fitur non-bit-perfect wajib, tetapi bit-perfect opsional, jadi dukungan nyata bervariasi per vendor.
+
+# Hasil probe perangkat (14 Des 2026)
+
+Probe read-only lewat adb (`dumpsys media.audio_flinger`, `dumpsys media.audio_policy`,
+`getprop`, config vendor). Belum memakai probe AAudio, jadi belum menjawab apakah mode
+EXCLUSIVE benar-benar aktif.
+
+| Device | Model | Android | Thread output | Profil MMAP no-irq | Port DIRECT | Flag BIT_PERFECT di config vendor |
+| --- | --- | --- | --- | --- | --- | --- |
+| Redmi 13C | 23106RN0DA | 13 (SDK 33) | MIXER 48 kHz | tidak ada | tidak ada | tidak ada |
+| Xiaomi 12S Ultra | 2203121C (`thor`) | 15 (SDK 35) | MIXER 48 kHz | ada: 48000 Hz PCM16 stereo | ada (`direct_pcm`) | tidak ditemukan |
+
+Detail 12S Ultra:
+
+- Semua output thread bertipe `MIXER` pada 48 kHz; `AudioOut_D` memakai HAL `PCM_24_BIT_PACKED` dengan processing `PCM_FLOAT`, thread lain `PCM_16_BIT`.
+- `aaudio.mmap_policy=1`, `aaudio.mmap_exclusive_policy=2` ("allow EXCLUSIVE then fall back to SHARED").
+- `mmap_no_irq_out` = `AUDIO_OUTPUT_FLAG_DIRECT|AUDIO_OUTPUT_FLAG_MMAP_NOIRQ`, profilnya hanya **48000 Hz PCM 16-bit stereo** - jadi exclusive MMAP pun tidak membuka rate source selain 48 kHz.
+- `direct_pcm` (`AUDIO_OUTPUT_FLAG_DIRECT`) ada dan dirutekan ke Speaker/Wired Headset/Line/USB; ini flag internal server, bukan API publik PCM (lihat Opsi 2).
+- `usb_audio_policy_configuration.xml`: `usb_device output` tanpa flag dan tanpa samplingRates (dinamis mengikuti DAC); tidak ada `bit_perfect` di seluruh config audio vendor (grep kosong).
+- Implikasi: source 48 kHz **berpotensi** bit-perfect bila exclusive MMAP benar-benar terbuka di device ini; source rate lain tetap lewat SRC. `AudioMixerAttributes` BIT_PERFECT kemungkinan besar tidak didukung tanpa flag HAL, tetapi kepastiannya menunggu USB DAC untuk `getSupportedMixerAttributes`.
+
+Samsung S21 belum diukur.

@@ -64,6 +64,7 @@
             <div class="consolehead">OUTPUT</div>
             <div class="devrow">
               <select id="deviceSel" class="sel"></select>
+              <span class="devlabel" id="deviceLabel" hidden></span>
               <button class="btn exclbtn" id="btnExcl" aria-pressed="false"
                       title="exclusive access to the output device (ALSA hw: on Linux, CoreAudio hog mode on macOS)">EXCL</button>
             </div>
@@ -164,12 +165,12 @@
     <div class="transport">
       <div class="transporttop">
         <div class="keys">
-          <button class="key" id="kPrev" title="previous track"><span>&#9198;&#9198;</span></button>
-          <button class="key" id="kRew" title="back to start"><span>&#9198;&#9198;</span></button>
+          <button class="key" id="kPrev" title="previous track"><span>&#9198;</span></button>
+          <button class="key" id="kRew" title="back to start"><span>&#9194;</span></button>
           <button class="key wide primary" id="kPlay" title="play"><span>PLAY</span></button>
           <button class="key wide" id="kPause" title="pause"><span>PAUSE</span></button>
           <button class="key wide" id="kStop" title="stop — the tape keeps its place; press again to rewind to the top"><span>STOP</span></button>
-          <button class="key" id="kNext" title="next track"><span>&#9197;&#9197;</span></button>
+          <button class="key" id="kNext" title="next track"><span>&#9197;</span></button>
           <button class="key revkey" id="kRev" aria-pressed="false"
                   title="auto-reverse: when this reel ends, play the next album on the shelf"><span>REV</span></button>
         </div>
@@ -188,6 +189,10 @@
           </div>
         </div>
       </div>
+
+      <!-- Touch has no hover, so the title texts never show: this line carries the two gestures
+           that are not obvious from the keys. Tap it away when it has been read. -->
+      <div class="touchhint" id="touchHint">STOP twice rewinds &middot; REV plays the next album when the reel ends</div>
 
       <div class="scrub">
         <div class="scrubhead">
@@ -217,12 +222,19 @@
   <!-- ---------------------------------------------------------------- -->
   <!-- right: library + controls                                          -->
   <!-- ---------------------------------------------------------------- -->
-  <aside class="side">
+  <aside class="side tab-shelf" id="side">
     <div class="sidehead">
       <button class="btn shelfclose" id="btnShelfClose" title="back to the deck">BACK</button>
       <button class="btn" id="btnOpen">Add albums…</button>
       <button class="btn" id="btnClear" title="take every album off the shelf">Clear</button>
       <span class="scaninfo" id="scanInfo">no shelf yet</span>
+    </div>
+
+    <!-- Phone only: the drawer shows one panel at a time instead of one long scroll. -->
+    <div class="drawertabs" id="drawerTabs">
+      <button class="btn tab on" data-tab="shelf">SHELF</button>
+      <button class="btn tab" data-tab="reel">REEL</button>
+      <button class="btn tab" data-tab="cover">COVER</button>
     </div>
 
     <div class="split">

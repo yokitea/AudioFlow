@@ -25,7 +25,7 @@ env_logger = "0.11"
 base64 = "0.22"
 # only the sync primitives: the dialog plugin answers on its own thread and the command awaits it
 tokio = { version = "1", features = ["sync"] }
-audioflow-engine = { path = "../engine", version = "0.1.1" }
+audioflow-engine = { path = "../engine", version = "0.1.2" }
 
 # MPRIS (media keys, panel widgets) speaks D-Bus, which only exists on Linux here; see mpris.rs.
 [target.'cfg(target_os = "android")'.dependencies]

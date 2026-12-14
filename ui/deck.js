@@ -39,7 +39,8 @@
     scanInfo: $('scanInfo'), btnOpen: $('btnOpen'), btnApply: $('btnApply'),
     btnClear: $('btnClear'), reelEnd: $('reelEnd'), reelEndName: $('reelEndName'),
     btnReplay: $('btnReplay'), btnEndClear: $('btnEndClear'), dropzone: $('dropzone'),
-    deviceSel: $('deviceSel'), btnExcl: $('btnExcl'),
+    side: $('side'), drawerTabs: $('drawerTabs'), touchHint: $('touchHint'),
+    deviceSel: $('deviceSel'), deviceLabel: $('deviceLabel'), btnExcl: $('btnExcl'),
     trim: $('trim'), trimVal: $('trimVal'),
     gainKnob: $('gainKnob'), gainDial: $('gainDial'), gainVal: $('gainVal'),
     guardPreset: $('guardPreset'), guardFields: $('guardFields'),
@@ -448,7 +449,11 @@
       line.appendChild(mt);
       li.appendChild(head);
       li.appendChild(line);
-      li.addEventListener('click', function () { selectAlbum(i); });
+      li.addEventListener('click', function () {
+        selectAlbum(i);
+        // On a phone the tracks live behind their own tab: picking an album is asking for them.
+        if (phoneLayout()) setDrawerTab('reel');
+      });
       els.albumList.appendChild(li);
     });
     if (!state.reels.length) {
@@ -494,6 +499,25 @@
     }).catch(function () {
       if (seq === coverSeq) showCover(null);
     });
+  }
+
+  /// Which panel the phone drawer shows. On a phone the drawer is one long scroll; tabs keep
+  /// the reel list one tap away instead of two screens down. On the desktop the drawer is the
+  /// second column where every panel is visible, so these classes only act in the phone media
+  /// query.
+  function setDrawerTab(t) {
+    if (!els.side) return;
+    els.side.classList.remove('tab-shelf', 'tab-reel', 'tab-cover');
+    els.side.classList.add('tab-' + t);
+    if (!els.drawerTabs) return;
+    var btns = els.drawerTabs.querySelectorAll('.tab');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].classList.toggle('on', btns[i].getAttribute('data-tab') === t);
+    }
+  }
+
+  function phoneLayout() {
+    return !!(window.matchMedia && window.matchMedia('(max-width: 700px)').matches);
   }
 
   function setShelfOpen(open) {
@@ -750,28 +774,40 @@
 
   (function bindVolume() {
     var drag = null;
+    var lastTapAt = 0;
     els.gainKnob.addEventListener('pointerdown', function (ev) {
       ev.preventDefault();
       // preventDefault stops the browser focusing a plain div, and the arrow keys need that
       els.gainKnob.focus();
-      drag = { y: ev.clientY, p: taperFromDb(state.volumeDb) };
+      drag = { y: ev.clientY, p: taperFromDb(state.volumeDb), moved: false };
       els.gainKnob.classList.add('drag');
       els.gainKnob.setPointerCapture(ev.pointerId);
     });
     els.gainKnob.addEventListener('pointermove', function (ev) {
       if (!drag) return;
+      if (Math.abs(ev.clientY - drag.y) > 3) drag.moved = true;
       // vertical travel, because a 46 px circle is not a comfortable rotary target; Shift is fine
       var span = ev.shiftKey ? 600 : 150;
       setVolume(dbFromTaper(drag.p + (drag.y - ev.clientY) / span), false);
     });
     function release(ev) {
       if (!drag) return;
+      var wasTap = !drag.moved;
       drag = null;
       els.gainKnob.classList.remove('drag');
       if (ev && ev.pointerId !== undefined && els.gainKnob.hasPointerCapture(ev.pointerId)) {
         els.gainKnob.releasePointerCapture(ev.pointerId);
       }
       setVolume(state.volumeDb, true);
+      // A touch screen has neither wheel nor double click: two taps on the knob are the way to
+      // put it back to 0 dB.
+      if (wasTap) {
+        var now = Date.now();
+        if (now - lastTapAt < 350) { setVolume(0, true); lastTapAt = 0; }
+        else lastTapAt = now;
+      } else {
+        lastTapAt = 0;
+      }
     }
     els.gainKnob.addEventListener('pointerup', release);
     els.gainKnob.addEventListener('pointercancel', release);
@@ -855,6 +891,11 @@
       var cur = state.devices.filter(function (d) { return d.id === state.currentDevice; })[0];
       if (cur) state.deviceName = cur.name;
     }
+    // On a phone the selector is replaced by this one line: one output, no exclusive mode.
+    var shown = state.devices.filter(function (d) { return d.id === state.currentDevice; })[0] || state.devices[0];
+    els.deviceLabel.textContent = shown
+      ? shown.name + ' \u00b7 ' + (shown.formats || []).join('/')
+      : 'no output device';
     els.deviceSel.onchange = function () {
       if (DEMO) return;
       call('set_device', { id: els.deviceSel.value }).then(function () {
@@ -1082,6 +1123,25 @@
 
   els.btnShelf.addEventListener('click', function () { setShelfOpen(true); });
   els.btnShelfClose.addEventListener('click', function () { setShelfOpen(false); });
+
+  if (els.drawerTabs) {
+    els.drawerTabs.addEventListener('click', function (ev) {
+      var t = ev.target && ev.target.closest ? ev.target.closest('.tab') : null;
+      if (t) setDrawerTab(t.getAttribute('data-tab'));
+    });
+  }
+
+  // Touch has no hover, so the `title` explanations never show. Keep the one line that says what
+  // STOP twice and REV do, until the listener taps it away.
+  if (els.touchHint) {
+    try {
+      if (localStorage.getItem('af.hint.dismissed') === '1') els.touchHint.hidden = true;
+    } catch (e) { /* storage unavailable: just show it */ }
+    els.touchHint.addEventListener('click', function () {
+      els.touchHint.hidden = true;
+      try { localStorage.setItem('af.hint.dismissed', '1'); } catch (e) { }
+    });
+  }
   bindDangerButton(els.btnClear, 'Clear', clearShelf);
   bindDangerButton(els.btnEndClear, 'Clear shelf', clearShelf);
   els.btnReplay.addEventListener('click', function () { transport('play'); });
@@ -1301,7 +1361,12 @@
         state.platform = i.platform || '';
         // Exclusive access is ALSA hw: / CoreAudio hog mode. Android has no
         // equivalent through AAudio, so the button would be a lie there.
-        if (state.platform === 'android') els.btnExcl.hidden = true;
+        if (state.platform === 'android') {
+          els.btnExcl.hidden = true;
+          // One output device and no exclusive mode: a one-item dropdown is just wasted space.
+          els.deviceSel.hidden = true;
+          els.deviceLabel.hidden = false;
+        }
         paintExcl();
         infoHome = 'v' + i.version + ' · ' + i.platform + ' · ' + i.profile;
         els.scanInfo.textContent = infoHome;

@@ -596,6 +596,18 @@ body {
    PCM (hw:) instead of the mixer-backed default. */
 .devrow { display: flex; align-items: center; gap: 6px; }
 .devrow .sel { flex: 1 1 auto; min-width: 0; }
+/* On a phone the device selector is replaced by a plain line (one output, no exclusive mode). */
+.devlabel {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 10px ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.04em;
+  color: #cbbfa9;
+}
+.devlabel[hidden] { display: none; }
 .exclbtn { padding: 5px 7px; letter-spacing: 0.1em; }
 .exclbtn.on {
   color: #17120a;
@@ -977,6 +989,9 @@ input[type="range"]::-moz-range-thumb {
 /* The drawer handles live in both panels but only a phone needs them. */
 .shelfbtn, .shelfclose { display: none; }
 
+/* Phone-only furniture: the drawer tabs and the touch hint. Both are hidden on the desktop. */
+.drawertabs, .touchhint { display: none; }
+
 /* A 1024x600 second panel is still a desk, not a phone. Two columns fit with a slimmer shelf.
    The old rule stacked the shelf under the deck; because the rack was height-locked, that made the
    deck give up the space instead, and the first thing to go was the VU meters. */
@@ -1191,11 +1206,22 @@ input[type="range"]::-moz-range-thumb {
   .counterdigits { font-size: 20px; }
   .meterbox { padding: 5px 5px 4px; }
 
-  .transport { padding: 6px 12px 10px 16px; }
-  .keys { gap: 4px; }
-  .key { padding: 6px 7px; font-size: 10px; }
-  .key.wide { flex: 1 1 60px; }
+  .transport { padding: 8px 10px 10px 12px; }
+  .transporttop { gap: 10px; align-items: flex-start; }
+  .keys { gap: 6px; }
+  /* A thumb is not a mouse: 44 px minimum, and the seven keys wrap to two rows instead of
+     shrinking into one unreadable strip. */
+  .key { padding: 10px 8px; min-height: 44px; min-width: 44px; flex: 1 1 44px; font-size: 11px; }
+  .key.wide { flex: 1 1 64px; min-height: 48px; }
   .scrubhead { font-size: 10px; }
+  .touchhint {
+    display: block;
+    margin-top: 7px;
+    font: 9px ui-monospace, Menlo, monospace;
+    letter-spacing: 0.04em;
+    color: #8c8073;
+  }
+  .touchhint[hidden] { display: none; }
 
   /* the drawer is the old panel, now floating above the deck with its own scroll */
   .side { display: none; }
@@ -1206,6 +1232,38 @@ input[type="range"]::-moz-range-thumb {
     z-index: 40;
     max-height: none;
   }
+  .rack.shelf-open .side { overscroll-behavior: contain; }
   .split { grid-template-columns: minmax(0, 1fr); }
   .sidehead { flex-wrap: wrap; }
+
+  /* One panel at a time in the drawer: shelf, reel, or sleeve. */
+  .drawertabs { display: flex; gap: 6px; }
+  .drawertabs .tab { flex: 1 1 0; padding: 7px 4px; }
+  .drawertabs .tab.on {
+    color: #17120a;
+    background: linear-gradient(180deg, #f0d49a, #c8963f);
+    border-color: #6b5220;
+  }
+  .side.tab-shelf .tracks, .side.tab-shelf .cover { display: none; }
+  .side.tab-reel .albums, .side.tab-reel .cover { display: none; }
+  .side.tab-cover .split { display: none; }
+  .side.tab-cover .cover { flex: 1 1 auto; }
+}
+
+/* Touch screens have no hover: without this a tapped key keeps its hover colour until the next
+   tap somewhere else. Every rule below restores the element's resting look. */
+@media (hover: none) {
+  .key:hover { color: #d6cab6; }
+  .key.primary:hover { color: #ffd9a0; }
+  .btn:hover { color: #e6dac6; }
+  .exclbtn.on:hover { color: #17120a; }
+  .btn.armed:hover {
+    color: #ffe9e4;
+    background: linear-gradient(180deg, #6a2419, #3c1410);
+    border-color: #0a0908;
+  }
+  .list li:hover { background: transparent; color: #bdb2a2; }
+  .list li.sel:hover { background: rgba(240, 198, 103, 0.15); color: #ffe6b8; }
+  .list li.playing:hover { color: #ffd68a; }
+  .rm:hover { color: #8d8173; background: transparent; border-color: transparent; }
 }

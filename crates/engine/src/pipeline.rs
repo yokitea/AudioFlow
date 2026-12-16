@@ -152,6 +152,10 @@ pub struct FeedStatus {
     /// ran cannot count the silence it did not write — so a stream the OS stops scheduling looks
     /// perfectly healthy in every other counter. This one times the callbacks themselves.
     pub cb_late: AtomicU32,
+    /// Set when the device stream is (re)started. The gap since the last callback then spans a
+    /// pause where the device pulled nothing, so the callback must reset its clock instead of
+    /// reporting the pause as a multi-second stall that never happened.
+    pub late_reset: AtomicBool,
     pub cb_late_max_us: AtomicU64,
     /// Decoded frames waiting in the read-ahead, i.e. how long a storage stall can last before the
     /// listener hears it. The ring alone answers "how much slack does the scheduler have"; this
@@ -197,6 +201,7 @@ impl FeedStatus {
             rewarm: AtomicBool::new(false),
             ring_fill_frames: AtomicU32::new(0),
             cb_late: AtomicU32::new(0),
+            late_reset: AtomicBool::new(false),
             cb_late_max_us: AtomicU64::new(0),
             ahead_frames: AtomicU64::new(0),
             read_slow: AtomicU32::new(0),

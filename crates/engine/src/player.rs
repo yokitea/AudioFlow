@@ -376,6 +376,11 @@ impl Player {
             Ok(()) => {
                 self.stream_fault.store(false, Ordering::Relaxed);
                 self.stream_running = true;
+                // The callback clock must not span the pause that just ended: the device was not
+                // pulling then, so the gap is not lateness. Consumed on the next callback.
+                if let Some(st) = self.status.as_ref() {
+                    st.late_reset.store(true, Ordering::Relaxed);
+                }
                 Ok(())
             }
             Err(e) => {
@@ -1060,6 +1065,15 @@ fn callback<T>(
     let expected_us = need as u64 * 1_000_000 / rate;
     let delta_us = now.duration_since(cb.last).as_micros() as u64;
     cb.last = now;
+    // The stream was restarted since the last callback. The transport check below misses the
+    // case where no callback ever observed the Paused state (the stream was paused first), and
+    // then a two-minute pause was reported as a two-minute late callback in the deck's timing
+    // strip. A restart is never lateness; drop the sample and the rate estimate around it.
+    if st.late_reset.swap(false, Ordering::Relaxed) {
+        cb.first = true;
+        cb.meas_frames = 0;
+        cb.meas_start = now;
+    }
     // No callbacks arrive while the deck is paused or seeking. The first one after playback
     // resumes would otherwise be timed against a clock from before the pause and logged as a
     // multi-second "device late" stall that never happened.
@@ -1327,5 +1341,51 @@ mod tests {
             0,
             "the old threshold still cannot see this"
         );
+    }
+
+    /// The regression behind a bogus "device late ... max 81655 ms" on a deck that never
+    /// dropped a sample: a paused stream produces no callbacks, and on resume the first one was
+    /// timed against the clock from before the pause. A restart is not lateness.
+    #[test]
+    fn a_stream_restart_is_not_a_late_callback() {
+        const CH: usize = 2;
+        const RATE: u32 = 44_100;
+        const NEED: usize = 512;
+
+        let RingHandles {
+            tx: _tx, mut rx, ..
+        } = RingHandles::new(CH, 4096);
+        let st = FeedStatus::new();
+        st.set_transport(Transport::Playing);
+        st.device_rate.store(RATE, Ordering::Relaxed);
+
+        let mut cb = Callback::new();
+        cb.first = false;
+        cb.was_playing = true;
+        cb.last = std::time::Instant::now() - std::time::Duration::from_secs(24);
+        // start_stream() raises this when the device is resumed.
+        st.late_reset.store(true, Ordering::Relaxed);
+
+        let mut bank = MeterBank::new(CH, RATE);
+        let mut data = vec![0.0f32; NEED * CH];
+        callback::<f32>(&mut data, CH, &mut rx, &mut cb, &mut bank, &st);
+
+        assert_eq!(
+            st.cb_total.load(Ordering::Relaxed),
+            0,
+            "the gap across a pause must not be sampled at all"
+        );
+        assert_eq!(st.cb_late.load(Ordering::Relaxed), 0);
+        assert!(st.cb_hist.snapshot().iter().all(|&b| b == 0));
+        assert!(
+            !st.late_reset.load(Ordering::Relaxed),
+            "the callback consumes the reset request"
+        );
+
+        // Control: the same gap without a restart really is reported as a stall, so the test
+        // above is not passing just because nothing is ever measured.
+        cb.last = std::time::Instant::now() - std::time::Duration::from_secs(24);
+        callback::<f32>(&mut data, CH, &mut rx, &mut cb, &mut bank, &st);
+        assert_eq!(st.cb_late.load(Ordering::Relaxed), 1);
     }
 }

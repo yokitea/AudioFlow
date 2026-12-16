@@ -70,6 +70,7 @@
     loadedDir: '',     // folder of the reel the engine actually holds (not just what is selected)
     prevTransport: 'Stopped',
     transport: 'Stopped',
+    scrubbing: false, // pointer is dragging the playhead; paint must not fight the preview
 
     angleL: 0,
     angleR: 0,
@@ -185,10 +186,13 @@
     var mm = Math.floor(state.elapsed / 60), ss = Math.floor(state.elapsed % 60);
     els.counter.textContent = (mm < 10 ? '0' : '') + mm + (ss < 10 ? '0' : '') + ss;
 
-    // transport-dependent chrome
-    els.scrubFill.style.width = (state.total > 0 ? (state.elapsed / state.total) * 100 : 0).toFixed(3) + '%';
-    els.scrubMark.style.left = (state.total > 0 ? (state.elapsed / state.total) * 100 : 0).toFixed(3) + '%';
-    els.tElapsed.textContent = fmtTime(state.elapsed);
+    // transport-dependent chrome. While the playhead is being dragged the preview owns these
+    // three, otherwise the next snapshot would snap them back under the pointer.
+    if (!state.scrubbing) {
+      els.scrubFill.style.width = (state.total > 0 ? (state.elapsed / state.total) * 100 : 0).toFixed(3) + '%';
+      els.scrubMark.style.left = (state.total > 0 ? (state.elapsed / state.total) * 100 : 0).toFixed(3) + '%';
+      els.tElapsed.textContent = fmtTime(state.elapsed);
+    }
     els.tTotal.textContent = fmtTime(state.total);
 
     els.kPlay.classList.toggle('down', playing);
@@ -657,6 +661,78 @@
       transport('prev');
     }
   });
+
+  // The playhead is draggable again as of 0.1.2 (0.1.1 deliberately removed click-to-seek).
+  // While dragging only a preview is painted; the engine is asked once, on release, because
+  // every seek costs a ring flush and a decoder restart.
+  (function bindScrub() {
+    if (!els.scrubTrack) return;
+    var drag = false;
+    var frac = 0;
+
+    function fracAt(ev) {
+      var r = els.scrubTrack.getBoundingClientRect();
+      return Math.max(0, Math.min(1, (ev.clientX - r.left) / Math.max(1, r.width)));
+    }
+
+    function paintPreview(f) {
+      els.scrubFill.style.width = (f * 100).toFixed(3) + '%';
+      els.scrubMark.style.left = (f * 100).toFixed(3) + '%';
+      els.tElapsed.textContent = fmtTime(f * state.total);
+    }
+
+    // The reel the engine actually holds: the selected album in the shelf may differ from
+    // what is playing, and the seek needs the playing track's own sample rate.
+    function loadedReel() {
+      if (state.loadedDir) {
+        for (var i = 0; i < state.reels.length; i++) {
+          if (state.reels[i].dir === state.loadedDir) return state.reels[i];
+        }
+      }
+      return state.reels[state.album] || null;
+    }
+
+    function commit() {
+      var d = state.snapshot && state.snapshot.deck;
+      var reel = loadedReel();
+      var t = reel && d ? reel.tracks[d.track_index] : null;
+      var secs = frac * (state.total || 0);
+      if (DEMO) { demo.pos = secs; return; }
+      if (!d || !t) return;
+      var rate = t.sample_rate || d.device_rate || 44100;
+      call('seek_track', { track: d.track_index, frame: Math.round(secs * rate) })
+        .catch(function (e) { toast(String(e), true); });
+    }
+
+    els.scrubTrack.addEventListener('pointerdown', function (ev) {
+      if (!state.total) return;
+      ev.preventDefault();
+      drag = true;
+      state.scrubbing = true;
+      els.scrubTrack.setPointerCapture(ev.pointerId);
+      frac = fracAt(ev);
+      paintPreview(frac);
+    });
+    els.scrubTrack.addEventListener('pointermove', function (ev) {
+      if (!drag) return;
+      frac = fracAt(ev);
+      paintPreview(frac);
+    });
+    function end(ev) {
+      if (!drag) return;
+      drag = false;
+      state.scrubbing = false;
+      if (ev && ev.pointerId !== undefined && els.scrubTrack.hasPointerCapture(ev.pointerId)) {
+        els.scrubTrack.releasePointerCapture(ev.pointerId);
+      }
+      commit();
+    }
+    els.scrubTrack.addEventListener('pointerup', end);
+    els.scrubTrack.addEventListener('pointercancel', function () {
+      drag = false;
+      state.scrubbing = false;
+    });
+  })();
 
   document.addEventListener('keydown', function (ev) {
     if (ev.target && /INPUT|SELECT|TEXTAREA/.test(ev.target.tagName)) return;

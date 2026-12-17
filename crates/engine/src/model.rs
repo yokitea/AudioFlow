@@ -228,6 +228,10 @@ pub struct DeckState {
     /// this reading, not from what the listener asked for: a busy device refuses the request.
     #[serde(default)]
     pub exclusive: bool,
+    /// Why exclusive access was requested but refused, if it was. Playback continues in shared
+    /// mode; the deck shows this instead of pretending the device is exclusive.
+    #[serde(default)]
+    pub exclusive_error: Option<String>,
     /// Callbacks that arrived late against their own period: the OS stopped scheduling the audio
     /// thread. Distinct from `underrun_frames`, which counts silence the stream itself wrote.
     pub cb_late: u32,

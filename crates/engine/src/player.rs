@@ -43,6 +43,9 @@ pub struct Player {
     /// the device is only given back once our AudioUnit is gone.
     #[cfg(target_os = "macos")]
     hog: Option<crate::coreaudio::Hog>,
+    /// Why exclusive access was requested but refused, if it was. Playback continues in shared
+    /// mode; the deck shows this instead of pretending the device is exclusive.
+    exclusive_error: Option<String>,
     /// The rate the output device's own clock reported after the stream was opened, 0 when unknown.
     /// Compared against the feed rate on the deck, because when these disagree the pitch is wrong
     /// no matter how clean everything upstream is.
@@ -84,6 +87,7 @@ impl Player {
             plan: None,
             #[cfg(target_os = "macos")]
             hog: None,
+            exclusive_error: None,
             device_clock: 0,
         }
     }
@@ -132,6 +136,7 @@ impl Player {
             return Err(EngineError::Empty);
         }
         self.shutdown();
+        self.exclusive_error = None;
         self.reel = reel.to_vec();
         self.rewound = false;
 
@@ -163,6 +168,12 @@ impl Player {
             #[cfg(target_os = "macos")]
             {
                 self.hog = built.hog;
+            }
+            self.exclusive_error = built.exclusive_error;
+            if self.exclusive_error.is_some() {
+                // Stop asking on every load: the button is off, the error says why, and a
+                // retry is one click away.
+                self.config.exclusive = false;
             }
             // `build_for` leaves the stream started, so PLAY must not ask the device to start it
             // again.
@@ -257,11 +268,22 @@ impl Player {
         // it has already negotiated the device, and a hog request afterwards races with whatever
         // else is playing. Doing it here also keeps the error path free of threads to clean up.
         #[cfg(target_os = "macos")]
-        let hog = if self.config.exclusive {
-            Some(crate::coreaudio::Hog::acquire(&plan.device_id).map_err(EngineError::Device)?)
+        let (hog, exclusive_error) = if self.config.exclusive {
+            match crate::coreaudio::Hog::acquire(&plan.device_id) {
+                Ok(h) => (Some(h), None),
+                Err(e) => {
+                    // The listener asked for exclusive and the device said no (usually
+                    // another app holds it). Losing playback over a device mode would be
+                    // worse than playing shared and saying so.
+                    log::warn!("exclusive access refused ({e}); continuing in shared mode");
+                    (None, Some(e))
+                }
+            }
         } else {
-            None
+            (None, None)
         };
+        #[cfg(not(target_os = "macos"))]
+        let exclusive_error: Option<String> = None;
 
         // The ring has to hold the whole read-ahead, not just one device buffer. Hand-over and
         // file IO live on the same feeder thread: a 600 ms read stops hand-over for 600 ms, and a
@@ -310,7 +332,14 @@ impl Player {
                 status.set_transport(Transport::Stopped);
                 let _ = tx.send(Cmd::Quit);
                 let _ = handle.join();
-                return Err(e);
+                // A hogged device usually refuses the shared stream too (OSStatus 35): name
+                // both facts instead of surfacing a bare CoreAudio code.
+                return Err(match exclusive_error {
+                    Some(x) => EngineError::Device(format!(
+                        "exclusive access refused ({x}); shared playback also failed: {e}"
+                    )),
+                    None => e,
+                });
             }
         };
         // `BufferSize::Fixed` is a request; read back what CoreAudio actually runs so the log can
@@ -327,6 +356,7 @@ impl Player {
             cells,
             #[cfg(target_os = "macos")]
             hog,
+            exclusive_error,
         })
     }
 
@@ -643,22 +673,16 @@ impl Player {
                 let result = self
                     .load_reel(&reel)
                     .and_then(|_| self.seek_track(track, frame));
-                // A device held by another player refuses hog mode. Losing playback over a
-                // button that is only supposed to change how the device is opened would be
-                // worse than the button not lighting: come back without it and still tell
-                // the UI what happened.
-                #[cfg(target_os = "macos")]
-                let result = match result {
-                    Err(e) if exclusive_changed && self.hog.is_none() => {
-                        log::warn!("exclusive access refused ({e}); resuming without it");
-                        self.config.exclusive = false;
-                        self.load_reel(&reel)?;
-                        self.seek_track(track, frame)?;
-                        Err(e)
-                    }
-                    other => other,
-                };
                 result?;
+                // A refused exclusive mode does not fail the load (playback continues in
+                // shared mode) but the button's promise should still tell the UI why it did
+                // not happen.
+                #[cfg(target_os = "macos")]
+                if exclusive_changed {
+                    if let Some(e) = self.exclusive_error.clone() {
+                        return Err(EngineError::Device(e));
+                    }
+                }
             }
         }
         Ok(())
@@ -711,6 +735,7 @@ impl Player {
                 device_rate: self.plan.as_ref().map(|p| p.rate).unwrap_or(44100),
                 device_clock_hz: self.device_clock,
                 exclusive,
+                exclusive_error: self.exclusive_error.clone(),
                 ..Default::default()
             };
         };
@@ -750,6 +775,7 @@ impl Player {
             underrun_frames: st.underrun_frames.load(Ordering::Relaxed),
             device_clock_hz: self.device_clock,
             exclusive,
+            exclusive_error: self.exclusive_error.clone(),
             ring_fill_frames: st.ring_fill_frames.load(Ordering::Relaxed),
             cb_late: st.cb_late.load(Ordering::Relaxed),
             cb_late_max_us: st.cb_late_max_us.load(Ordering::Relaxed),
@@ -897,6 +923,8 @@ struct PipelineParts {
     /// Exclusive access held for this stream, on macOS only.
     #[cfg(target_os = "macos")]
     hog: Option<crate::coreaudio::Hog>,
+    /// Why exclusive access was refused when it was requested. The stream was built shared.
+    exclusive_error: Option<String>,
 }
 
 /// Build the cpal output stream. The callback owns the ring consumers and the meter bank, so the

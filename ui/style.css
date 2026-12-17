@@ -241,6 +241,8 @@ body {
 .lamp.red.on { color: #ffd7d0; background: #6a1c14; box-shadow: 0 0 12px rgba(226, 74, 52, 0.6), inset 0 0 4px rgba(255, 140, 110, 0.5); }
 .lamp.green.on { color: #d9ffdc; background: #1f4a24; box-shadow: 0 0 11px rgba(96, 216, 118, 0.45), inset 0 0 4px rgba(150, 255, 170, 0.4); }
 .lamp.amber.on { color: #ffe6bd; background: #5a3f14; box-shadow: 0 0 12px rgba(240, 176, 74, 0.5), inset 0 0 4px rgba(255, 205, 130, 0.45); }
+/* exact samples, but through the OS mixer: readable, deliberately not a glowing promise */
+.lamp.shared { color: #cfa96a; background: #241d10; box-shadow: inset 0 0 3px rgba(240, 176, 74, 0.25); }
 
 .centercolumn {
   display: flex;

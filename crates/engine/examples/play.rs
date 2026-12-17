@@ -59,6 +59,11 @@ fn main() {
     );
 
     let mut p = Player::new();
+    // Pin the output when testing a device mode: taking hog on the default makes macOS move
+    // the default elsewhere, which would silently test a different device.
+    if let Ok(id) = std::env::var("AUDIOFLOW_DEVICE") {
+        p.set_device(&id).ok();
+    }
     println!(
         "device: {:?}",
         p.devices()
@@ -66,10 +71,8 @@ fn main() {
             .find(|d| d.is_default)
             .map(|d| d.name.clone())
     );
-    if let Err(e) = p.load_reel(&reel) {
-        eprintln!("load failed: {e}");
-        std::process::exit(1);
-    }
+    // Config first, so AUDIOFLOW_EXCL exercises the load path's exclusive fallback too
+    // (the device may already be hogged by another instance).
     p.set_config(EngineConfig {
         buffer_ms: 120,
         // Headless check of the exclusive path: AUDIOFLOW_EXCL=1 takes hog mode on the output
@@ -78,6 +81,10 @@ fn main() {
         ..Default::default()
     })
     .ok();
+    if let Err(e) = p.load_reel(&reel) {
+        eprintln!("load failed: {e}");
+        std::process::exit(1);
+    }
     if let Err(e) = p.play() {
         eprintln!("play failed: {e}");
         std::process::exit(1);

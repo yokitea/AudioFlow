@@ -233,7 +233,14 @@
       els.lampPower.classList.toggle('on', state.transport !== 'Stopped');
       // DSD reaching the DAC is the result of filtering, so the transparency lamp stays off even
       // when the device happens to run at the decimator's own rate.
-      els.lampBit.classList.toggle('on', !!f.bit_perfect && !f.dsd && !guardLit);
+      // Three states, not two: exact samples through a shared OS mixer are not the same
+      // promise as exact samples handed straight to the device. Same-rate shared output is
+      // necessary but not sufficient (system volume and other clients can still mix in).
+      var exact = !!f.bit_perfect && !f.dsd && !guardLit;
+      var direct = outputDirect();
+      els.lampBit.textContent = exact && !direct ? 'SHARED' : 'BIT\u00a0PERFECT';
+      els.lampBit.classList.toggle('on', exact && direct);
+      els.lampBit.classList.toggle('shared', exact && !direct);
       els.lampGuard.classList.toggle('on', guardLit);
       els.lampOverL.classList.toggle('on', m.vu_l > -55);
       els.lampOverR.classList.toggle('on', m.vu_r > -55);
@@ -306,7 +313,9 @@
       els.stDecode.classList.add('act');
       els.pathTail.textContent = 'DSD \u2192 PCM \u00b7 CIC5 \u00b7 ' + f.source_rate + ' Hz';
     } else if (f.bit_perfect && !guardLit) {
-      els.pathTail.textContent = 'bit-exact \u00b7 ' + f.source_rate + ' Hz \u2192 ' + f.device_rate + ' Hz';
+      var route = d.exclusive_error ? ' \u00b7 EXCL refused'
+        : (!outputDirect() ? ' \u00b7 shared output' : '');
+      els.pathTail.textContent = 'bit-exact \u00b7 ' + f.source_rate + ' Hz \u2192 ' + f.device_rate + ' Hz' + route;
     } else if (f.resampled) {
       els.pathTail.textContent = 'polyphase SRC \u00b7 ' + f.source_rate + ' \u2192 ' + f.device_rate + ' Hz';
     } else if (f.gain_applied) {
@@ -927,14 +936,17 @@
   // No Apply button: every console change goes to the engine as it is made. Coalesced because a
   // number input fires once per spinner step, and a buffer change rebuilds the stream.
   var applyTimer = 0;
-  function applySoon() {
+  function applySoon(ms) {
     clearTimeout(applyTimer);
-    applyTimer = setTimeout(applyConfig, 150);
+    applyTimer = setTimeout(applyConfig, ms || 150);
   }
-  els.trim.addEventListener('change', applySoon);
-  [els.limCeil, els.limLook, els.limRel, els.vuRef, els.bufMs].forEach(function (el) {
-    el.addEventListener('change', applySoon);
+  els.trim.addEventListener('change', function () { applySoon(150); });
+  [els.limCeil, els.limLook, els.limRel, els.vuRef].forEach(function (el) {
+    el.addEventListener('change', function () { applySoon(150); });
   });
+  // A ring change tears the stream down and reopens it, so give the value time to settle
+  // instead of rebuilding once per spinner step.
+  els.bufMs.addEventListener('change', function () { applySoon(600); });
   els.guardPreset.addEventListener('change', function () {
     var p = GUARD_PRESETS[els.guardPreset.value];
     if (p) {
@@ -1033,6 +1045,16 @@
     var on = exclOn();
     els.btnExcl.classList.toggle('on', on);
     els.btnExcl.setAttribute('aria-pressed', String(on));
+  }
+
+  // Is the OS handing our samples straight to the device with nothing else mixed in?
+  // macOS answers with the real hog state, Linux with a direct hw: PCM; Windows and
+  // Android have no exclusive output in this engine.
+  function outputDirect() {
+    var d = state.snapshot && state.snapshot.deck;
+    if (state.platform === 'macos') return !!(d && d.exclusive);
+    if (state.platform === 'linux') return isExclusive(state.currentDevice);
+    return false;
   }
 
   function chooseDevice(id, quiet) {

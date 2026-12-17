@@ -333,6 +333,11 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > - **Tanpa tombol Apply.** Preset guard, field custom, TRIM, VU ALIGN, dan RING langsung dikirim ke
 >   engine (debounce 150 ms supaya spinner/slider tidak membanjiri channel).
 > - **Bubble waktu saat drag playhead**, karena waveform sengaja tidak dirender di playbar.
+> - **0.1.3 (honesty fix)**: `DeckState.exclusive_error` + fallback otomatis saat hog ditolak
+>   (load tidak gagal; `config.exclusive` dimatikan dan alasannya dikirim ke UI). Lampu BIT PERFECT
+>   sekarang tiga status: **BIT PERFECT** (device direct), **SHARED** (DSP exact tapi OS mixer di
+>   jalur), mati (ada processing). macOS mensyaratkan hog, Linux mensyaratkan `hw:`, Windows/Android
+>   selalu SHARED karena belum ada exclusive di engine. Versi 0.1.3, Android versionCode 10103.
 > - **Android via CI**: job `android` di workflow `build` menghasilkan artifact
 >   `audioflow-android-installers` (APK release signed kalau secrets keystore ada, debug kalau
 >   belum). Langkah base64 keystore + nama secrets ada di `docs/ANDROID_PORT.md`.

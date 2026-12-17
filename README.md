@@ -17,7 +17,8 @@ macOS.
 
 Every bracketed stage is off by default. When a stage is off, the samples passing through it are
 bit-identical to the ones that went in - and the deck shows which stages actually acted, so the
-BIT-PERFECT lamp is a reading, not a promise.
+BIT-PERFECT lamp is a reading, not a promise. When the OS mixer is still in the path the lamp reads
+SHARED instead, because exact samples through a mixer are not the same promise.
 
 ## What you get
 
@@ -33,7 +34,8 @@ BIT-PERFECT lamp is a reading, not a promise.
   120 ms release, no pumping. Material that never gets close is untouched.
 - **Honest instruments.** The VU needles are modelled like real moving-coil meters - amplitude, not
   decibels, with the right ~300 ms integration - and the BIT-PERFECT lamp reflects what the signal
-  path actually did.
+  path actually did: BIT PERFECT only when the device is held directly, SHARED when the samples
+  are exact but the OS mixer is in the path, off when a stage processed them.
 - **Your DAC, not the OS mixer.** The volume knob is the deck's own attenuator inside the engine;
   the system volume is left alone. It only turns down, so it can never make the guard's ceiling a
   lie.
@@ -43,7 +45,8 @@ BIT-PERFECT lamp is a reading, not a promise.
   album; ten folders is a shelf. Settings are remembered in one small JSON file.
 - **Media keys and exclusive output, where the platform has them.** Keyboard / Now Playing widget
   controls on Linux (MPRIS) and macOS (MPRemoteCommandCenter), and EXCL for direct hardware access
-  (ALSA `hw:` on Linux, CoreAudio hog mode on macOS).
+  (ALSA `hw:` on Linux, CoreAudio hog mode on macOS) - that direct access is what lets the lamp
+  read BIT PERFECT instead of SHARED.
 
 ## Using it
 

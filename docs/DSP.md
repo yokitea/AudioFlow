@@ -273,10 +273,15 @@ frame counts, and the position the UI reads is derived from what the callback ac
 so while engaged the guard aims a little *below* the ceiling (`SLEW_MARGIN_DB = 0.4`) instead of at
 it. Without that margin the "never exceeds" test fails on its own transients.
 
-**The BIT-PERFECT lamp is derived from facts, not from settings.** It goes out when a resampler is
-inserted, when TRIM is moved, when the volume knob is off unity, when the guard actually engages,
-when channels are folded, or when the container width can't survive the f32 round trip. Volume has
-its own fact, so the signal-path strip blames the knob and not the trim.
+**The BIT-PERFECT lamp is derived from facts, not from settings, and it has three states.**
+`BIT PERFECT` requires both: no stage altered a sample (no resampler, TRIM moved, volume off unity,
+guard engaged, channel fold, or a container width that can't survive the f32 round trip) **and** the
+device is held directly (CoreAudio hog mode on macOS, a `hw:` PCM on Linux). If the DSP is exact but
+the OS mixer is in the path - shared mode on macOS/Windows, a non-`hw:` ALSA device, AAudio on
+Android - the lamp reads `SHARED`: same-rate shared output is necessary but not sufficient, since
+the system volume and other clients can still mix. If exclusive access was requested and refused,
+the deck keeps playing shared, says why in the path strip, and reports
+`DeckState.exclusive_error`. Volume has its own fact, so the strip blames the knob and not the trim.
 
 **Meters are published through atomics.** The audio callback writes; the UI polls. Nothing in the
 metering path allocates, locks, or can block a 256-sample deadline.

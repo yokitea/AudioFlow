@@ -165,8 +165,68 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
 
+  # Sideload APK only: no Play Store, so no AAB and no Play credentials. The runner ships the
+  # Android SDK; the NDK linker wrappers are added to PATH because .cargo/config.toml names
+  # aarch64-linux-android31-clang. Signing comes from secrets, never the repo: without the
+  # keystore secret the job still builds a debug APK for smoke tests.
+  android:
+    name: android APK
+    runs-on: ubuntu-22.04
+    timeout-minutes: 70
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    needs: engine
+    env:
+      KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      AUDIOFLOW_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+      AUDIOFLOW_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      AUDIOFLOW_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: NDK
+        run: |
+          if [ -d "$ANDROID_HOME/ndk" ] && [ -n "$(ls -A "$ANDROID_HOME/ndk")" ]; then
+            NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
+          else
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;27.0.12077973' >/dev/null
+            NDK="$ANDROID_HOME/ndk/27.0.12077973"
+          fi
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+      - name: tauri cli
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: keystore
+        if: env.KS_B64 != ''
+        run: |
+          printf '%s' "$KS_B64" | base64 -d > "$RUNNER_TEMP/audioflow.keystore"
+          echo "AUDIOFLOW_KEYSTORE=$RUNNER_TEMP/audioflow.keystore" >> "$GITHUB_ENV"
+          echo "AUDIOFLOW_KEY_ALIAS=${AUDIOFLOW_KEY_ALIAS:-audioflow}" >> "$GITHUB_ENV"
+      - name: release APK (signed)
+        if: env.KS_B64 != ''
+        run: cargo tauri android build --apk -t aarch64
+      - name: debug APK (no signing secrets)
+        if: env.KS_B64 == ''
+        run: cargo tauri android build --apk --debug -t aarch64
+      - name: keep the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: audioflow-android-installers
+          path: crates/app/gen/android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
+
   # One release, assembled from the Windows/Linux runners; the two DMGs are uploaded from the
-  # Hackintosh build afterwards so the draft has every platform in one place.
+  # Hackintosh build afterwards so the draft has every platform in one place. The Android
+  # artifact is named audioflow-android-installers so the download pattern picks it up too.
   release:
     name: draft release
     runs-on: ubuntu-22.04

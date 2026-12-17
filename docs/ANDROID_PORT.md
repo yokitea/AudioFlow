@@ -443,6 +443,43 @@ gpg -c ~/audioflow-release-keystore-*.tar.gz     # passphrase disimpan di passwo
 
 Simpan hasil `.gpg` di dua tempat (password manager + drive offline). Jangan pernah commit ke repo.
 
+### Signing di CI (GitHub Actions)
+
+Job `android` di `.github/workflows/ci.yml` menghasilkan APK release signed kalau secrets
+tersedia, dan APK debug kalau belum. Empat secrets di Settings -> Secrets and variables -> Actions:
+
+| Secret | Nilai |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | isi `audioflow-release.jks` dalam base64 satu baris |
+| `ANDROID_STORE_PASSWORD` | `storePassword` |
+| `ANDROID_KEY_ALIAS` | `keyAlias` (default `audioflow` kalau kosong) |
+| `ANDROID_KEY_PASSWORD` | `keyPassword` |
+
+Membuat base64 (jangan simpan hasilnya di repo):
+
+```bash
+# Linux
+base64 -w0 ~/.android/audioflow-release.jks > /tmp/audioflow.jks.b64
+# macOS
+base64 -i ~/.android/audioflow-release.jks | pbcopy
+```
+
+Tempel isi itu ke `ANDROID_KEYSTORE_BASE64` (satu baris panjang), lalu isi tiga secret lain dari
+`~/.android/audioflow-release.properties`. Hapus file sementara setelahnya.
+
+Verifikasi cert APK sebelum upload - harus sama dengan keystore:
+
+```bash
+keytool -list -v -keystore ~/.android/audioflow-release.jks -alias audioflow | grep SHA256
+apksigner verify --print-certs AudioFlow_x.y.z_arm64.apk | grep SHA-256
+```
+
+Kalau SHA-256-nya beda dari keystore di atas, Android akan menolak menimpa instalasi lama - jangan
+upload APK itu.
+
+Setelah secrets diisi: `gh workflow run build --ref main`, unduh artifact
+`audioflow-android-installers`, lalu `gh release upload <tag> <apk> --clobber`.
+
 Estimasi total: **13-23 hari kerja**, risiko terbesar di Fase 1 dan 4.
 
 ## Matriks uji

@@ -190,7 +190,6 @@ body {
   text-shadow: 0 0 10px rgba(227, 200, 142, 0.25);
 }
 
-.bayconsole .btn.apply { margin-top: auto; }
 
 /* ------------------------------------------------------------------ meters */
 
@@ -515,7 +514,7 @@ body {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0 12px rgba(240, 200, 120, 0.28);
 }
 
-.scrub { margin-top: 13px; }
+.scrub { margin-top: 13px; position: relative; }
 .scrubhead {
   display: flex;
   justify-content: space-between;
@@ -556,6 +555,22 @@ body {
   box-shadow: 0 0 8px rgba(255, 224, 160, 0.8);
   left: 0%;
 }
+/* time bubble riding the playhead while it is dragged */
+.scrubbub {
+  position: absolute;
+  bottom: 22px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  background: #1a1714;
+  border: 1px solid #4d463f;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.6);
+  color: #ffe0a0;
+  font: 11px/1.2 ui-monospace, Menlo, monospace;
+  pointer-events: none;
+  white-space: nowrap;
+  z-index: 3;
+}
+.scrubbub[hidden] { display: none; }
 
 /* ------------------------------------------------------------------ side */
 
@@ -592,7 +607,6 @@ body {
 }
 .btn:hover { color: #ffe1ab; }
 .btn:active { transform: translateY(1px); box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.6); }
-.btn.apply { width: 100%; }
 
 /* Output row: the device list shares its line with the exclusive switch, which opens the hardware
    PCM (hw:) instead of the mixer-backed default. */
@@ -872,7 +886,6 @@ body {
 .ctl { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .ctl .consolehead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
 .ctl .consolehead .num { min-width: 0; }
-.bayconsole .btn.apply { width: 100%; padding: 6px 12px; }
 
 /* ring depth and the meter's calibration share a row: both are set-and-forget */
 .ctlrow { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }

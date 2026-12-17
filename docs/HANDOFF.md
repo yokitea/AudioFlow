@@ -320,7 +320,7 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > - **Belum diuji dengan build ini**: USB DAC, headset kabel, uji kanal kiri/kanan formal, playback
 >   layar mati >1 jam, spike callback >250 ms (masih di Fase 6).
 
-> **Update 17 Des 2026 (pekerjaan 0.1.2, belum dirilis):** dua perubahan di atas 0.1.1.
+> **Update 17 Des 2026 (0.1.2):** beberapa perubahan di atas 0.1.1.
 >
 > - **Lateness callback di-reset saat stream di-start.** Counter `device late` bisa melaporkan
 >   puluhan detik (pernah 81 s) padahal tidak ada suara yang putus: stream dijeda tanpa ada callback
@@ -330,8 +330,11 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 >   `a_stream_restart_is_not_a_late_callback`.
 > - **Scrub bar bisa diklik/drag untuk seek** - keputusan 0.1.1 yang membuang klik-to-seek dibalik
 >   untuk 0.1.2. Preview saat drag, satu `seek_track` saat pointer dilepas, tetap per-track.
+> - **Tanpa tombol Apply.** Preset guard, field custom, TRIM, VU ALIGN, dan RING langsung dikirim ke
+>   engine (debounce 150 ms supaya spinner/slider tidak membanjiri channel).
+> - **Bubble waktu saat drag playhead**, karena waveform sengaja tidak dirender di playbar.
 >
-> Versi di `Cargo.toml`/`tauri.conf.json` belum di-bump; 0.1.2 dipotong saat rilis.
+> Versi sudah 0.1.2 di `Cargo.toml`/`tauri.conf.json`.
 
 ## Konsep AF
 

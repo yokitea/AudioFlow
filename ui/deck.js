@@ -29,6 +29,7 @@
     lampClipL: $('lampClipL'), lampClipR: $('lampClipR'),
     nowPlaying: $('nowPlaying'), tElapsed: $('tElapsed'), tTotal: $('tTotal'),
     scrubTrack: $('scrubTrack'), scrubFill: $('scrubFill'), scrubMark: $('scrubMark'),
+    scrubBub: $('scrubBub'),
     stDecode: $('stDecode'), stSrc: $('stSrc'), stTrim: $('stTrim'), stGuard: $('stGuard'),
     stFold: $('stFold'), stOut: $('stOut'), pathTail: $('pathTail'),
     kPlay: $('kPlay'), kPause: $('kPause'), kStop: $('kStop'), kNext: $('kNext'), kPrev: $('kPrev'),
@@ -36,7 +37,7 @@
     rack: $('rack'), btnShelf: $('btnShelf'), btnShelfClose: $('btnShelfClose'),
     albumList: $('albumList'), trackList: $('trackList'), contFlag: $('contFlag'),
     coverTitle: $('coverTitle'), coverArtist: $('coverArtist'), coverArt: $('coverArt'),
-    scanInfo: $('scanInfo'), btnOpen: $('btnOpen'), btnApply: $('btnApply'),
+    scanInfo: $('scanInfo'), btnOpen: $('btnOpen'),
     btnClear: $('btnClear'), reelEnd: $('reelEnd'), reelEndName: $('reelEndName'),
     btnReplay: $('btnReplay'), btnEndClear: $('btnEndClear'), dropzone: $('dropzone'),
     side: $('side'), drawerTabs: $('drawerTabs'), touchHint: $('touchHint'),
@@ -679,6 +680,14 @@
       els.scrubFill.style.width = (f * 100).toFixed(3) + '%';
       els.scrubMark.style.left = (f * 100).toFixed(3) + '%';
       els.tElapsed.textContent = fmtTime(f * state.total);
+      // Time bubble riding the playhead: the waveform is gone, so this is the one honest
+      // preview of where the seek will land. Clamped at the edges so it stays readable.
+      var pct = f * 100;
+      els.scrubBub.hidden = false;
+      els.scrubBub.textContent = fmtTime(f * state.total);
+      els.scrubBub.style.left = pct.toFixed(2) + '%';
+      els.scrubBub.style.transform =
+        'translateX(' + (pct < 4 ? '0' : pct > 96 ? '-100%' : '-50%') + ')';
     }
 
     // The reel the engine actually holds: the selected album in the shelf may differ from
@@ -722,6 +731,7 @@
       if (!drag) return;
       drag = false;
       state.scrubbing = false;
+      els.scrubBub.hidden = true;
       if (ev && ev.pointerId !== undefined && els.scrubTrack.hasPointerCapture(ev.pointerId)) {
         els.scrubTrack.releasePointerCapture(ev.pointerId);
       }
@@ -731,6 +741,7 @@
     els.scrubTrack.addEventListener('pointercancel', function () {
       drag = false;
       state.scrubbing = false;
+      els.scrubBub.hidden = true;
     });
   })();
 
@@ -913,10 +924,16 @@
     var v = parseFloat(els.trim.value);
     els.trimVal.textContent = (v >= 0 ? '+' : '') + v.toFixed(1) + ' dB';
   });
-  els.trim.addEventListener('change', applyConfig);
-  els.btnApply.addEventListener('click', function () {
-    applyConfig();
-    toast('settings applied');
+  // No Apply button: every console change goes to the engine as it is made. Coalesced because a
+  // number input fires once per spinner step, and a buffer change rebuilds the stream.
+  var applyTimer = 0;
+  function applySoon() {
+    clearTimeout(applyTimer);
+    applyTimer = setTimeout(applyConfig, 150);
+  }
+  els.trim.addEventListener('change', applySoon);
+  [els.limCeil, els.limLook, els.limRel, els.vuRef, els.bufMs].forEach(function (el) {
+    el.addEventListener('change', applySoon);
   });
   els.guardPreset.addEventListener('change', function () {
     var p = GUARD_PRESETS[els.guardPreset.value];

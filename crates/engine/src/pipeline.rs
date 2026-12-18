@@ -485,6 +485,18 @@ pub fn run(mut f: Feeder) {
             head = compact(&mut queue, head);
         }
 
+        // ---------- throttle --------------------------------------------------------
+        // Diperiksa SEBELUM decode. Kalau read-ahead sudah penuh (ring penuh atau
+        // device lambat), satu blok lagi per iterasi akan menambah antrean terus
+        // menerus - dulu ~1 MB/s saat ring penuh, dan RSS soak naik tanpa batas.
+        status
+            .ahead_frames
+            .store(((queue.len() - head) / ch.max(1)) as u64, Ordering::Relaxed);
+        if ((queue.len() - head) / ch.max(1)) as u64 >= ahead_frames {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            continue;
+        }
+
         // ---------- source ----------------------------------------------------------
         if current.is_none() {
             if track_ix >= f.reel.len() {
@@ -724,10 +736,6 @@ pub fn run(mut f: Feeder) {
         status
             .ahead_frames
             .store(((queue.len() - head) / ch.max(1)) as u64, Ordering::Relaxed);
-        if ((queue.len() - head) / ch.max(1)) as u64 >= ahead_frames {
-            std::thread::sleep(std::time::Duration::from_millis(2));
-            continue;
-        }
     }
 
     status.set_transport(Transport::Stopped);
@@ -873,12 +881,26 @@ pub fn track_start_out(
 /// Draining a sample at a time would memmove megabytes every block; instead the head index walks
 /// forward and the buffer is compacted rarely, or simply cleared when it empties — which is the
 /// common case once the device has caught up.
+/// Ambang drain read-ahead, dalam sampel.
+///
+/// Cukup kecil supaya kapasitas antrean tidak menumpuk sampai puluhan MB per
+/// deck, cukup besar supaya biaya memmove-nya teramortisasi.
+const QUEUE_DRAIN_SAMPLES: usize = 1 << 16;
+
 fn compact(queue: &mut Vec<f32>, head: usize) -> usize {
     if head >= queue.len() {
         queue.clear();
         0
-    } else if head >= (1 << 20) {
+    } else if head >= QUEUE_DRAIN_SAMPLES {
         queue.drain(..head);
+        // `drain` mempertahankan kapasitas puncak. Tanpa langkah ini satu
+        // read-ahead besar (source 24-96, device 48k) menahan kapasitasnya
+        // seumur proses dan RSS terlihat tumbuh terus. `keep` selalu >= len
+        // dan cukup untuk satu siklus drain berikutnya.
+        let keep = queue.len().next_power_of_two().max(QUEUE_DRAIN_SAMPLES);
+        if queue.capacity() > keep {
+            queue.shrink_to(keep);
+        }
         0
     } else {
         head
@@ -1010,6 +1032,32 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn compact_bounds_read_ahead_capacity() {
+        // Antrean yang sempat membesar tidak boleh menahan kapasitas puncaknya.
+        let mut queue: Vec<f32> = Vec::with_capacity(4 << 20);
+        queue.resize(4 << 20, 0.0);
+        let head = (1 << 20) + 123;
+        assert_eq!(compact(&mut queue, head), 0);
+        assert_eq!(queue.len(), (4 << 20) - head);
+        let keep = queue.len().next_power_of_two().max(QUEUE_DRAIN_SAMPLES);
+        assert!(
+            queue.capacity() <= keep,
+            "capacity {} harus <= {keep}",
+            queue.capacity()
+        );
+
+        // Di bawah ambang: head dipertahankan, isi tidak disentuh.
+        let mut small = vec![1.0f32; 1000];
+        assert_eq!(compact(&mut small, 500), 500);
+        assert_eq!(small.len(), 1000);
+
+        // Semua sudah dikonsumsi: antrean dikosongkan.
+        let mut done = vec![1.0f32; 1000];
+        assert_eq!(compact(&mut done, 1000), 0);
+        assert!(done.is_empty());
     }
 
     #[test]

@@ -342,7 +342,12 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 >   `audioflow-android-installers` (APK release signed kalau secrets keystore ada, debug kalau
 >   belum). Langkah base64 keystore + nama secrets ada di `docs/ANDROID_PORT.md`.
 >
-> Versi sudah 0.1.2 di `Cargo.toml`/`tauri.conf.json`.
+> Versi sudah 0.1.3 di `Cargo.toml`/`tauri.conf.json` (Android `versionCode` 10103).
+>
+> **Rilis v0.1.3 (18 Des 2026):** tag dibuat setelah honesty fix (fallback hog + lampu tiga status)
+> dan perbaikan read-ahead feeder (throttle sebelum decode). Verifikasi: `cargo fmt --check` bersih,
+> `cargo clippy --workspace --all-targets -- -D warnings` tanpa lint (hanya warning manifest lama),
+> `cargo test -p audioflow-engine --release` hijau, dan `cargo build -p audioflow-app` sukses.
 
 ## Konsep AF
 

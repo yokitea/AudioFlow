@@ -489,6 +489,10 @@ pub fn run(mut f: Feeder) {
         // Diperiksa SEBELUM decode. Kalau read-ahead sudah penuh (ring penuh atau
         // device lambat), satu blok lagi per iterasi akan menambah antrean terus
         // menerus - dulu ~1 MB/s saat ring penuh, dan RSS soak naik tanpa batas.
+        //
+        // `continue` biasa, bukan nested pump loop: loop bersarang dulu hanya melihat
+        // ruang ring, jadi saat device berhenti mengonsumsi ia tidak pernah kembali ke
+        // atas loop untuk membaca `Cmd::Quit` - deck beku dengan PLAY menyala.
         status
             .ahead_frames
             .store(((queue.len() - head) / ch.max(1)) as u64, Ordering::Relaxed);
@@ -719,23 +723,6 @@ pub fn run(mut f: Feeder) {
             Ordering::Relaxed,
         );
         let _ = cur_rate;
-
-        // ---------- throttle --------------------------------------------------------
-        // Keep decoding until the read-ahead is full, then go back to the top of the loop and let the
-        // device take the next ring's worth. The wait belongs in front of the decoder: a sleep after
-        // each decoded block instead of a wait for space limits nothing, because the decoder turns
-        // two milliseconds of sleep into twenty-three seconds of audio, and the reserve then grows
-        // without bound while the position counter falls minutes behind the sound.
-        //
-        // It is a plain `continue` rather than a nested pump loop, and that part is not cosmetic.
-        // The nested version spun on ring space alone, so once the device stopped consuming — a
-        // dropped stream during a reload, a stopped deck — it never reached the top of the loop
-        // again and never saw `Cmd::Quit`. The next `load_reel` then hung forever joining that
-        // thread, which took the whole deck with it: frozen picture, PLAY still lit, no sound, and
-        // no way back except killing the app.
-        status
-            .ahead_frames
-            .store(((queue.len() - head) / ch.max(1)) as u64, Ordering::Relaxed);
     }
 
     status.set_transport(Transport::Stopped);

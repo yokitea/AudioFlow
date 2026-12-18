@@ -108,6 +108,29 @@ fn the_feeder_decodes_ahead_of_a_device_that_takes_nothing() {
         ahead_peak,
         ahead_peak as f64 / RATE as f64
     );
+    // It has to STOP growing, not merely pass through ten seconds on its way to
+    // the whole album. Keep sampling until the value settles: the old version
+    // stopped watching exactly when it crossed the lower bound, so an unbounded
+    // queue still passed the upper bound below.
+    let mut stable = 0u32;
+    let mut last = ahead_peak;
+    let settle_deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < settle_deadline && stable < 20 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let value = status.ahead_frames.load(Ordering::Relaxed);
+        if value == last {
+            stable += 1;
+        } else {
+            stable = 0;
+            last = value;
+        }
+        ahead_peak = ahead_peak.max(value);
+    }
+    assert!(
+        stable >= 20,
+        "the read-ahead never settled (last {:.1} s): the throttle is not holding the decoder",
+        ahead_peak as f64 / RATE as f64
+    );
     // And it has to stop there. Sleeping for a couple of milliseconds after each block instead of
     // waiting for space lets the decoder run twenty-odd times faster than the device: the reserve
     // then grows to the whole album, and the position counter falls minutes behind the sound. The

@@ -25,6 +25,20 @@ log = { workspace = true }
 objc2-core-audio = { version = "0.3", default-features = false, features = ["std", "AudioHardware"] }
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFString"] }
 
+# Windows exclusive access (WASAPI exclusive mode) talks to the endpoint directly: cpal hardcodes
+# AUDCLNT_SHAREMODE_SHARED in its WASAPI backend, so the EXCL button cannot go through it.
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_KernelStreaming",
+    "Win32_Media_Multimedia",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Threading",
+] }
+
 [features]
 default = ["output"]
 output = ["dep:cpal"]

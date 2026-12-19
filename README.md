@@ -45,8 +45,8 @@ SHARED instead, because exact samples through a mixer are not the same promise.
   album; ten folders is a shelf. Settings are remembered in one small JSON file.
 - **Media keys and exclusive output, where the platform has them.** Keyboard / Now Playing widget
   controls on Linux (MPRIS) and macOS (MPRemoteCommandCenter), and EXCL for direct hardware access
-  (ALSA `hw:` on Linux, CoreAudio hog mode on macOS) - that direct access is what lets the lamp
-  read BIT PERFECT instead of SHARED.
+  (ALSA `hw:` on Linux, CoreAudio hog mode on macOS, WASAPI exclusive mode on Windows) - that
+  direct access is what lets the lamp read BIT PERFECT instead of SHARED.
 
 ## Using it
 

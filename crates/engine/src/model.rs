@@ -224,8 +224,9 @@ pub struct DeckState {
     pub device_clock_hz: Hertz,
     /// Ring depth at the last callback, in device frames.
     pub ring_fill_frames: u32,
-    /// Exclusive (hog) access to the output device is actually held. The deck lights EXCL from
-    /// this reading, not from what the listener asked for: a busy device refuses the request.
+    /// Exclusive access to the output device is actually held - CoreAudio hog mode on macOS,
+    /// WASAPI exclusive mode on Windows. The deck lights EXCL from this reading, not from what
+    /// the listener asked for: a busy device refuses the request.
     #[serde(default)]
     pub exclusive: bool,
     /// Why exclusive access was requested but refused, if it was. Playback continues in shared
@@ -320,8 +321,10 @@ pub struct EngineConfig {
     pub vu_reference_db: f32,
     /// Target ring-buffer depth in milliseconds before the producer is throttled.
     pub buffer_ms: u32,
-    /// Take exclusive (hog) access to the output device. macOS only: the ALSA equivalent is
-    /// choosing a `hw:` device, and WASAPI exclusive is not implemented.
+    /// Take exclusive access to the output device: CoreAudio hog mode on macOS, WASAPI
+    /// exclusive mode on Windows. The ALSA equivalent is choosing a `hw:` device, which is
+    /// a device choice rather than a flag. A refusal never fails playback - the deck falls
+    /// back to shared mode and `DeckState.exclusive_error` says why.
     pub exclusive: bool,
 }
 

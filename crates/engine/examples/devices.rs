@@ -20,10 +20,11 @@ fn main() {
     );
     for x in &d.list {
         println!(
-            " {}{:<32} {:?}  rates {:?}  ch {:?}  fmts {:?}",
+            " {}{:<32} {:?}  id {:?}  rates {:?}  ch {:?}  fmts {:?}",
             if x.is_default { "*" } else { " " },
             x.name,
             x.host,
+            x.id,
             x.rates,
             x.channels,
             x.formats

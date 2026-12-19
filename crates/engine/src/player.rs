@@ -19,6 +19,49 @@ use crate::model::{
 };
 use crate::pipeline::{self, Cmd, FeedStatus, Feeder, AHEAD_MS, BLOCK_FRAMES};
 
+/// One output stream the player drives: the shared cpal stream every platform builds, or - on
+/// Windows - the exclusive WASAPI stream the EXCL button asks for. The player only ever starts
+/// and stops a stream, so both shapes answer the same two questions.
+pub(crate) enum Stream {
+    Shared(cpal::Stream),
+    /// Windows only: WASAPI exclusive mode. Holding one of these *is* holding exclusive access.
+    #[cfg(windows)]
+    Exclusive(crate::wasapi::ExclusiveStream),
+}
+
+impl Stream {
+    fn play(&self) -> std::result::Result<(), String> {
+        match self {
+            Stream::Shared(s) => s.play().map_err(|e| e.to_string()),
+            #[cfg(windows)]
+            Stream::Exclusive(s) => s.play(),
+        }
+    }
+
+    fn pause(&self) {
+        match self {
+            Stream::Shared(s) => {
+                let _ = s.pause();
+            }
+            #[cfg(windows)]
+            Stream::Exclusive(s) => s.pause(),
+        }
+    }
+
+    /// Exclusive access to the device is actually held right now. Always false where the
+    /// platform has no exclusive mode to hold.
+    fn is_exclusive(&self) -> bool {
+        #[cfg(windows)]
+        {
+            matches!(self, Stream::Exclusive(_))
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+}
+
 pub struct Player {
     devices: Devices,
     device_id: String,
@@ -28,7 +71,7 @@ pub struct Player {
     cells: Option<Arc<MeterCells>>,
     tx: Option<Sender<Cmd>>,
     feeder: Option<JoinHandle<()>>,
-    stream: Option<cpal::Stream>,
+    stream: Option<Stream>,
     /// Whether the device stream is started right now, so a duplicate PLAY does not call `play()`
     /// on an already-running stream.
     stream_running: bool,
@@ -153,7 +196,7 @@ impl Player {
         // like music. So the stream is opened, the device's real clock is read back, and if it
         // disagrees the whole pipeline is rebuilt around the clock the hardware actually uses.
         for attempt in 0..2u32 {
-            let built = match self.build_for(reel, rate, ch, &plan) {
+            let built = match self.build_for(reel, rate, ch, &mut plan) {
                 Ok(b) => b,
                 Err(e) => {
                     return Err(e);
@@ -180,7 +223,19 @@ impl Player {
             self.stream_running = true;
             self.stream_fault.store(false, Ordering::Relaxed);
 
-            let actual = self.devices.current_rate(&plan.device_id);
+            // An exclusive stream has no audio engine whose mix format could disagree with it:
+            // it runs at exactly the rate it was opened at. Reading the shared clock back here
+            // would "correct" the plan to a rate the DAC never sees and rebuild the deck with a
+            // resampler back in the path - the opposite of what EXCL was asked for.
+            #[cfg(windows)]
+            let exclusive_now = self.stream.as_ref().is_some_and(Stream::is_exclusive);
+            #[cfg(not(windows))]
+            let exclusive_now = false;
+            let actual = if exclusive_now {
+                None
+            } else {
+                self.devices.current_rate(&plan.device_id)
+            };
             self.device_clock = actual.unwrap_or(plan.rate);
             if attempt == 0 && actual == Some(plan.rate) || actual.is_none() {
                 return Ok(());
@@ -226,7 +281,7 @@ impl Player {
         reel: &[TrackInfo],
         src_rate: u32,
         src_channels: u16,
-        plan: &Plan,
+        plan: &mut Plan,
     ) -> Result<PipelineParts> {
         let dch = plan.channels as usize;
         let status = FeedStatus::new();
@@ -235,25 +290,6 @@ impl Player {
         status
             .channels
             .store(plan.channels as u32, Ordering::Relaxed);
-        {
-            let mut f = status.facts.lock();
-            f.source_rate = src_rate;
-            f.device_rate = plan.rate;
-            f.source_bits = reel[0].bit_depth;
-            f.dsd = reel[0].is_dsd();
-            f.channel_adapted = plan.channels != src_channels;
-            f.gain_applied = self.config.trim_db.abs() > 1e-6;
-            f.volume_applied = self.config.volume_db.abs() > 1e-6;
-            f.resampled = plan.needs_resample;
-            // An armed but idle guard does not touch a single sample. Using `is_passive()` here
-            // (which requires the guard to be *disabled*) disagreed with refresh_facts after the
-            // first seek and made the lamp flicker on and off for the very same audio.
-            f.bit_perfect = !plan.needs_resample
-                && !f.channel_adapted
-                && !f.gain_applied
-                && !f.volume_applied
-                && carries_losslessly(plan, reel[0].bit_depth);
-        }
         {
             let mut st = status.starts.lock();
             st.clear();
@@ -282,8 +318,34 @@ impl Player {
         } else {
             (None, None)
         };
-        #[cfg(not(target_os = "macos"))]
+        // On Windows the refusal comes from `wasapi::prepare` below, so this binding has to be
+        // writable; the other non-macOS platforms have no exclusive mode to refuse at all.
+        #[cfg(windows)]
+        let mut exclusive_error: Option<String> = None;
+        #[cfg(all(not(target_os = "macos"), not(windows)))]
         let exclusive_error: Option<String> = None;
+        // Windows: ask the endpoint for exclusive mode while nothing of ours touches it yet.
+        // Everything that can refuse - format, period, a device another process already holds -
+        // refuses here, before the ring and the feeder exist; the pipeline is only handed to the
+        // stream further down, after the feeder can warm it up.
+        #[cfg(windows)]
+        let prepared = if self.config.exclusive {
+            match crate::wasapi::prepare(plan) {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    // The listener asked for exclusive and the device said no (usually another
+                    // player holds it). Losing playback over a device mode would be worse than
+                    // playing shared and saying so - the same bargain the macOS hog makes.
+                    log::warn!("exclusive access refused ({e}); continuing in shared mode");
+                    exclusive_error = Some(e);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let prepared: Option<()> = None;
 
         // The ring has to hold the whole read-ahead, not just one device buffer. Hand-over and
         // file IO live on the same feeder thread: a 600 ms read stops hand-over for 600 ms, and a
@@ -318,15 +380,37 @@ impl Player {
         let cells = Arc::new(MeterCells::new());
         let mut bank = MeterBank::new(dch, plan.rate);
         bank.cells = cells.clone();
-        let stream = match build_stream(
-            &self.devices,
-            &self.device_id,
-            plan,
-            ring_rx,
-            fs,
-            bank,
-            self.stream_fault.clone(),
-        ) {
+
+        // The stream itself: exclusive when it was asked for and nothing refused, shared
+        // otherwise. Whatever wins, the facts below are computed from *this* stream - an
+        // exclusive session may have negotiated a narrower container than the shared plan asked
+        // for (16-bit where the plan said 32), and the lamp must judge what really reaches the
+        // DAC, not what was requested.
+        let built = match prepared {
+            #[cfg(windows)]
+            Some(p) => {
+                let negotiated = p.format();
+                match p.start(ring_rx, fs, bank, self.stream_fault.clone()) {
+                    Ok(s) => {
+                        plan.sample_format = negotiated;
+                        Ok(Stream::Exclusive(s))
+                    }
+                    // `prepare` already refused everything the endpoint can refuse, so a failure
+                    // here is our own (a thread that would not spawn), not the device's.
+                    Err(e) => Err(EngineError::Stream(format!("wasapi exclusive stream: {e}"))),
+                }
+            }
+            _ => build_stream(
+                &self.devices,
+                &self.device_id,
+                plan,
+                ring_rx,
+                fs,
+                bank,
+                self.stream_fault.clone(),
+            ),
+        };
+        let stream = match built {
             Ok(st) => st,
             Err(e) => {
                 status.set_transport(Transport::Stopped);
@@ -342,6 +426,29 @@ impl Player {
                 });
             }
         };
+
+        // The facts follow the stream, not the plan: `carries_losslessly` reads
+        // `plan.sample_format`, which an exclusive session may have narrowed above. Computed
+        // after the stream exists so the lamp and the log describe the same audio path.
+        {
+            let mut f = status.facts.lock();
+            f.source_rate = src_rate;
+            f.device_rate = plan.rate;
+            f.source_bits = reel[0].bit_depth;
+            f.dsd = reel[0].is_dsd();
+            f.channel_adapted = plan.channels != src_channels;
+            f.gain_applied = self.config.trim_db.abs() > 1e-6;
+            f.volume_applied = self.config.volume_db.abs() > 1e-6;
+            f.resampled = plan.needs_resample;
+            // An armed but idle guard does not touch a single sample. Using `is_passive()` here
+            // (which requires the guard to be *disabled*) disagreed with refresh_facts after the
+            // first seek and made the lamp flicker on and off for the very same audio.
+            f.bit_perfect = !plan.needs_resample
+                && !f.channel_adapted
+                && !f.gain_applied
+                && !f.volume_applied
+                && carries_losslessly(plan, reel[0].bit_depth);
+        }
         // `BufferSize::Fixed` is a request; read back what CoreAudio actually runs so the log can
         // be trusted instead of repeating the number we asked for.
         #[cfg(target_os = "macos")]
@@ -427,7 +534,7 @@ impl Player {
             return;
         }
         if let Some(s) = self.stream.as_ref() {
-            let _ = s.pause();
+            s.pause();
         }
         self.stream_running = false;
     }
@@ -655,11 +762,11 @@ impl Player {
         // attenuation-only rule at every door, not just the one the UI happens to use.
         let cfg = cfg.sanitize();
         let buffer_changed = cfg.buffer_ms != self.config.buffer_ms;
-        // `exclusive` is a device mode only macOS implements; elsewhere it is inert, so it must
-        // not cost a stream rebuild.
-        #[cfg(target_os = "macos")]
+        // `exclusive` is a device mode only macOS (hog) and Windows (WASAPI) implement;
+        // elsewhere it is inert, so it must not cost a stream rebuild.
+        #[cfg(any(target_os = "macos", windows))]
         let exclusive_changed = cfg.exclusive != self.config.exclusive;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", windows)))]
         let exclusive_changed = false;
         self.config = cfg;
         if let Some(st) = self.status.as_ref() {
@@ -677,7 +784,7 @@ impl Player {
                 // A refused exclusive mode does not fail the load (playback continues in
                 // shared mode) but the button's promise should still tell the UI why it did
                 // not happen.
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 if exclusive_changed {
                     if let Some(e) = self.exclusive_error.clone() {
                         return Err(EngineError::Device(e));
@@ -723,10 +830,13 @@ impl Player {
     pub fn deck_state(&self) -> DeckState {
         let duration_secs = self.reel.iter().map(|t| t.duration_secs).sum();
         // What the device layer actually holds, not what the listener asked for: a busy device
-        // refuses hog mode and the button must not claim otherwise.
+        // refuses hog mode (macOS) or exclusive mode (Windows) and the button must not claim
+        // otherwise. On Windows the stream variant itself is the proof.
         #[cfg(target_os = "macos")]
         let exclusive = self.hog.is_some();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let exclusive = self.stream.as_ref().is_some_and(Stream::is_exclusive);
+        #[cfg(all(not(target_os = "macos"), not(windows)))]
         let exclusive = false;
         let Some(st) = self.status.as_ref() else {
             return DeckState {
@@ -915,12 +1025,13 @@ impl Drop for Player {
 /// Everything one output plan owns: the hardware stream, the thread feeding it, the command pipe,
 /// the shared status and the meter cells the needles read.
 struct PipelineParts {
-    stream: cpal::Stream,
+    stream: Stream,
     feeder: std::thread::JoinHandle<()>,
     tx: Sender<Cmd>,
     status: Arc<FeedStatus>,
     cells: Arc<MeterCells>,
-    /// Exclusive access held for this stream, on macOS only.
+    /// Exclusive access held for this stream, on macOS only. On Windows holding the
+    /// `Stream::Exclusive` variant *is* the exclusive access.
     #[cfg(target_os = "macos")]
     hog: Option<crate::coreaudio::Hog>,
     /// Why exclusive access was refused when it was requested. The stream was built shared.
@@ -937,7 +1048,7 @@ fn build_stream(
     status: Arc<FeedStatus>,
     bank: MeterBank,
     fault: Arc<AtomicBool>,
-) -> Result<cpal::Stream> {
+) -> Result<Stream> {
     let device = devices
         .device_by_id(device_id)
         .or_else(|| devices.default_device())
@@ -976,6 +1087,7 @@ fn build_stream(
             "sample format {other:?} is not supported by the deck"
         ))),
     }
+    .map(Stream::Shared)
 }
 
 fn arm<T>(
@@ -1042,7 +1154,8 @@ fn play_restarts(transport: Option<(Transport, u64)>, rewound: bool) -> bool {
 
 /// The audio thread's own working set: conversion buffers and the callback clock. Owned by the
 /// cpal closure, so it is allocated once when the stream is built and never inside the callback.
-struct Callback {
+/// `pub(crate)` for the WASAPI exclusive render thread, which runs the very same callback.
+pub(crate) struct Callback {
     inter: Vec<f32>,
     scr: Vec<f32>,
     last: std::time::Instant,
@@ -1060,7 +1173,7 @@ struct Callback {
 }
 
 impl Callback {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Callback {
             inter: Vec::new(),
             scr: Vec::new(),
@@ -1074,7 +1187,7 @@ impl Callback {
     }
 }
 
-fn callback<T>(
+pub(crate) fn callback<T>(
     data: &mut [T],
     ch: usize,
     cons: &mut rtrb::Consumer<f32>,

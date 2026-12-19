@@ -80,18 +80,23 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > - Media keys: **belum ada**. Padanan MPRIS di Windows adalah SMTC (System Media Transport
 >   Controls) lewat crate `windows` (atau plugin Tauri yang membungkusnya). Jangan port `mpris.rs`;
 >   file itu di-`cfg(target_os = "linux")` dan `zbus` sekarang dependency Linux-only.
-> - Exclusive: tombol EXCL cuma berganti ke PCM `hw:` ALSA. Di Windows padanannya **WASAPI exclusive
->   mode** - belum ada. Cek dulu apakah cpal WASAPI mendukung exclusive; kalau tidak, butuh backend
->   sendiri. Kalau mode itu mengubah sampel, `PipelineFacts` wajib melaporkannya.
+> - Exclusive: **sudah ada** - WASAPI exclusive mode lewat backend sendiri
+>   `crates/engine/src/wasapi.rs` (cpal tidak mendukung: `AUDCLNT_SHAREMODE_SHARED` di-hardcode
+>   di `cpal/src/host/wasapi/device.rs`). Alurnya sama jujurnya dengan hog macOS: `probe`
+>   (`IsFormatSupported` eksklusif) → `prepare` (`IAudioClient::Initialize` + EVENTCALLBACK,
+>   render thread sendiri) → kalau endpoint menolak, jatuh ke shared + `exclusive_error`, load
+>   tidak gagal. `PipelineFacts` dihitung **setelah** stream terbentuk dari format yang benar-
+>   benar dinegosiasikan, dan readback clock (`Devices::current_rate`, mix format shared)
+>   dilewati saat exclusive supaya deck tidak dibangun ulang dengan resampler.
 > - `DEVICE_PERIOD_FRAMES` berlaku untuk semua platform (ia menulis `StreamConfig`), tapi baru
->   terbukti di ALSA. Verifikasi apakah WASAPI menghargai `BufferSize::Fixed`; kalau tidak, abaikan
->   khusus di platform itu (jangan hapus untuk Linux).
+>   terbukti di ALSA. Jalur shared WASAPI tetap lewat `StreamConfig`; jalur exclusive memakai
+>   duration/periodicity 100 ns milik `IAudioClient::Initialize` sendiri (`frames_to_hns`).
 >
 > **macOS**
 > - Build/test dan resep DMG masih sama seperti bagian di bawah.
 > - Cover art: ikut jalan.
 > - Media keys: padanannya `MPRemoteCommandCenter` + `MPNowPlayingInfoCenter` (belum ada).
-> - Exclusive: CoreAudio **hog mode** (belum ada).
+> - Exclusive: CoreAudio **hog mode** (sudah ada sejak 0.1.3).
 > - Workaround `WEBKIT_DISABLE_DMABUF_RENDERER` hanya untuk Linux (DMA-BUF itu jalur GTK); jangan
 >   dipasang di macOS.
 >
@@ -336,8 +341,9 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > - **0.1.3 (honesty fix)**: `DeckState.exclusive_error` + fallback otomatis saat hog ditolak
 >   (load tidak gagal; `config.exclusive` dimatikan dan alasannya dikirim ke UI). Lampu BIT PERFECT
 >   sekarang tiga status: **BIT PERFECT** (device direct), **SHARED** (DSP exact tapi OS mixer di
->   jalur), mati (ada processing). macOS mensyaratkan hog, Linux mensyaratkan `hw:`, Windows/Android
->   selalu SHARED karena belum ada exclusive di engine. Versi 0.1.3, Android versionCode 10103.
+>   jalur), mati (ada processing). macOS mensyaratkan hog, Linux mensyaratkan `hw:`; Windows
+>   mensyaratkan WASAPI exclusive (lihat Update 19 Des 2026), Android selalu SHARED karena belum
+>   ada exclusive di engine. Versi 0.1.3, Android versionCode 10103.
 > - **Android via CI**: job `android` di workflow `build` menghasilkan artifact
 >   `audioflow-android-installers` (APK release signed kalau secrets keystore ada, debug kalau
 >   belum). Langkah base64 keystore + nama secrets ada di `docs/ANDROID_PORT.md`.
@@ -348,6 +354,49 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 > dan perbaikan read-ahead feeder (throttle sebelum decode). Verifikasi: `cargo fmt --check` bersih,
 > `cargo clippy --workspace --all-targets -- -D warnings` tanpa lint (hanya warning manifest lama),
 > `cargo test -p audioflow-engine --release` hijau, dan `cargo build -p audioflow-app` sukses.
+>
+> **Update 19 Des 2026 (WASAPI exclusive mode, Windows):** tombol EXCL di Windows sekarang
+> benar-benar membuka endpoint, bukan cuma pindah device. cpal tidak bisa (shared mode
+> di-hardcode di `cpal/src/host/wasapi/device.rs`), jadi backend sendiri:
+> `crates/engine/src/wasapi.rs`.
+>
+> - **Alurnya sama jujurnya dengan hog macOS.** `probe` menawarkan format lewat
+>   `IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE)` (F32 → I32 → I16, plain + extensible);
+>   `prepare` mengikuti `Initialize` + EVENTCALLBACK dengan beberapa pasangan
+>   duration/periodicity; render thread sendiri memanggil `callback::<T>()` yang sama dengan
+>   jalur shared, jadi meter/facts/underrun membaca angka yang sama. Endpoint menolak →
+>   fallback shared + `DeckState.exclusive_error`, `config.exclusive` dimatikan, load tidak
+>   gagal (kalau shared ikut ditolak - Windows memblokir shared selama ada exclusive holder -
+>   error gabungan seperti jalur hog macOS).
+> - **Facts mengikuti stream, bukan rencana.** Blok perhitungan `PipelineFacts` dipindah ke
+>   *setelah* stream terbentuk; kalau endpoint hanya menerima container sempit (di device
+>   uji: I16 saat plan minta F32), `plan.sample_format` disesuaikan dulu sehingga
+>   `carries_losslessly`/`bit_perfect` dihitung dari yang benar-benar keluar ke DAC.
+> - **Readback clock dilewati saat exclusive.** `Devices::current_rate()` membaca mix format
+>   shared (mis. 48 kHz); tanpa pengecualian itu, loop 2 percobaan `load_reel` akan
+>   "mengoreksi" plan ke rate yang tidak dilihat DAC dan membangun ulang deck dengan
+>   resampler - kebalikan dari tujuan EXCL.
+> - **Verifikasi di device nyata (19 Des 2026):** `cargo test -p audioflow-engine` hijau
+>   (45 unit + semua integrasi; 4 unit baru `wasapi::tests`), `cargo fmt --check` bersih,
+>   `cargo clippy -p audioflow-engine --all-targets -- -D warnings` tanpa lint (3 lint
+>   `audioflow-app` di `engine_thread.rs` sudah ada sebelum perubahan ini - terbukti dengan
+>   stash). Test integrasi `tests/exclusive.rs` (`#[ignore]`, jalankan dengan
+>   `-- --ignored --nocapture`) memegang WASAPI exclusive sungguhan di **Speakers (5- USB Audio
+>   Device)** sebagai **I16 44100 Hz** dan tape berjalan; dua instance berjalan bersamaan
+>   membuktikan jalur penolakan (loser dapat `AUDCLNT_E_BUFFER_SIZE_ERROR`/`DEVICE_IN_USE`,
+>   lalu jatuh ke shared - yang di Windows ikut ditolak selama holder ada, jadi error gabungan);
+>   kode HRESULT di pesan `exclusive_error` sudah diterjemahkan ke nama yang bisa dibaca.
+> - **Dua perbaikan hasil uji di device nyata (19 Des 2026).** (1) *Pre-roll:* stream
+>   event-driven tidak boleh di-`Start()` dengan buffer kosong - satu buffer senyapa (nol
+>   byte sungguhan, bukan flag) ditulis sebelum start, non-fatal kalau driver menolak.
+>   (2) *Padding driver berbohong:* di **Speakers (Realtek High Definition Audio)**
+>   `GetCurrentPadding()` melaporkan buffer penuh terus-menerus sehingga
+>   `max - padding = 0` selamanya dan audio tidak keluar sama sekali (event-nya sendiri
+>   hidup normal - terlihat dari periode wake yang benar). Karena itu padding hanya *seeds*
+>   ukuran request; buffer-nya sendiri yang menjawab: `GetBuffer` gagal dengan
+>   `AUDCLNT_E_BUFFER_TOO_LARGE` persis kalau tidak ada ruang, lalu request dikecilkan
+>   setengahnya sampai driver mengabulkan. Driver jujur tidak pernah sampai ke probe ini.
+>   Terbukti di Realtek 44100/96000 Hz - kedua rate dulu menghasilkan sunyi total.
 
 ## Konsep AF
 

@@ -82,7 +82,7 @@
     volumeDb: 0,     // engine-side gain, attenuation only; 0 dB is unity
     autoRev: false,  // at end of reel, continue with the next album on the shelf
     platform: '',    // from app_info: 'macos', 'linux', 'windows'
-    exclusive: false, // macOS hog mode is really held (engine reads the device back)
+    exclusive: false, // hog/WASAPI exclusive is really held (engine reads the device back)
     prevDevice: '',  // device to return to when exclusive mode is switched off
     busy: false
   };
@@ -365,7 +365,7 @@
     state.snapshot = s;
     var d = s.deck, m = s.meters;
     state.transport = d.transport;
-    // Hog mode only exists while a stream does. Before any reel is loaded the button is a
+    // Exclusive mode only exists while a stream does. Before any reel is loaded the button is a
     // preference, so a stopped deck must not turn it back off; once a reel is held, the engine's
     // answer is the truth (a busy device refuses and this goes back to false).
     if (state.loadedDir && !!d.exclusive !== state.exclusive) {
@@ -1020,11 +1020,12 @@
   // Exclusive mode is not a second audio path. On Linux it opens the hardware PCM (hw:) instead
   // of the mixer-backed default, because ALSA's hw device talks to the card directly. On macOS
   // there is only one device id: exclusivity is CoreAudio hog mode, a property the engine sets on
-  // that device, so the button asks the engine and the engine reads the device back.
+  // that device, so the button asks the engine and the engine reads the device back. On Windows
+  // it is WASAPI exclusive mode - same shape as hog: one device id, engine-driven, read back.
   function isExclusive(id) { return /:hw:/.test(id || ''); }
 
   function exclOn() {
-    if (state.platform === 'macos') return !!state.exclusive;
+    if (state.platform === 'macos' || state.platform === 'windows') return !!state.exclusive;
     return isExclusive(state.currentDevice);
   }
 
@@ -1048,11 +1049,11 @@
   }
 
   // Is the OS handing our samples straight to the device with nothing else mixed in?
-  // macOS answers with the real hog state, Linux with a direct hw: PCM; Windows and
-  // Android have no exclusive output in this engine.
+  // macOS answers with the real hog state, Windows with the real WASAPI exclusive state,
+  // Linux with a direct hw: PCM; Android has no exclusive output in this engine.
   function outputDirect() {
     var d = state.snapshot && state.snapshot.deck;
-    if (state.platform === 'macos') return !!(d && d.exclusive);
+    if (state.platform === 'macos' || state.platform === 'windows') return !!(d && d.exclusive);
     if (state.platform === 'linux') return isExclusive(state.currentDevice);
     return false;
   }
@@ -1068,7 +1069,9 @@
 
   els.btnExcl.addEventListener('click', function () {
     if (DEMO) { toast('exclusive mode needs the engine'); return; }
-    if (state.platform === 'macos') {
+    // macOS (hog) and Windows (WASAPI exclusive) are engine-driven: the button asks, the
+    // engine negotiates with the device and answers with what it actually got.
+    if (state.platform === 'macos' || state.platform === 'windows') {
       var want = !state.exclusive;
       var c = cfgFromForm();
       c.exclusive = want;
@@ -1474,8 +1477,8 @@
       }).catch(function () { prefsLoaded = true; });
       call('app_info').then(function (i) {
         state.platform = i.platform || '';
-        // Exclusive access is ALSA hw: / CoreAudio hog mode. Android has no
-        // equivalent through AAudio, so the button would be a lie there.
+        // Exclusive access is ALSA hw: / CoreAudio hog mode / WASAPI exclusive mode.
+        // Android has no equivalent through AAudio, so the button would be a lie there.
         if (state.platform === 'android') {
           els.btnExcl.hidden = true;
           // One output device and no exclusive mode: a one-item dropdown is just wasted space.

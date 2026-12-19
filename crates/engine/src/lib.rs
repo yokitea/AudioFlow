@@ -40,6 +40,8 @@ pub mod pipeline;
 pub mod player;
 pub mod resampler;
 pub mod source;
+#[cfg(all(feature = "output", target_os = "windows"))]
+mod wasapi;
 
 pub use error::{EngineError, Result};
 pub use library::{

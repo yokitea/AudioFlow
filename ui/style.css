@@ -494,6 +494,7 @@ body {
   transition: transform 60ms ease, box-shadow 60ms ease, color 120ms ease;
 }
 
+.key span { font-variant-emoji: text; }
 .key:hover { color: #f4e6cd; }
 .key:active, .key.down {
   transform: translateY(2px);
@@ -507,6 +508,18 @@ body {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), 0 0 16px rgba(232, 181, 98, 0.35);
 }
 .key[disabled] { opacity: 0.4; cursor: default; }
+
+/* The WebView2 default focus ring is the Windows accent blue, which reads as a stray lit
+   key on a walnut deck - and Chromium lights it whenever a key press lands on a focused
+   control, so it can appear "by itself" after any transport shortcut. Keyboard focus gets
+   the same hairline the gain knob uses instead. */
+button:focus-visible,
+select:focus-visible,
+input:focus-visible,
+[tabindex]:focus-visible {
+  outline: 1px solid rgba(224, 166, 87, 0.5);
+  outline-offset: 3px;
+}
 
 /* Auto-reverse is a switch, not a momentary key: it stays lit while it is armed. */
 .revkey.on {

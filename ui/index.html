@@ -66,7 +66,7 @@
               <select id="deviceSel" class="sel"></select>
               <span class="devlabel" id="deviceLabel" hidden></span>
               <button class="btn exclbtn" id="btnExcl" aria-pressed="false"
-                      title="exclusive access to the output device (ALSA hw: on Linux, CoreAudio hog mode on macOS)">EXCL</button>
+                      title="exclusive access to the output device (ALSA hw: on Linux, CoreAudio hog mode on macOS, WASAPI exclusive mode on Windows)">EXCL</button>
             </div>
           </div>
 
@@ -164,12 +164,15 @@
     <div class="transport">
       <div class="transporttop">
         <div class="keys">
-          <button class="key" id="kPrev" title="previous track"><span>&#9198;</span></button>
-          <button class="key" id="kRew" title="back to start"><span>&#9194;</span></button>
+          <!-- The transport glyphs are emoji-capable codepoints (U+23EE/U+23EA): without the
+               text-presentation selector Windows paints them as colour emoji tiles, and the
+               back-to-start key turns into a blue square on its own. -->
+          <button class="key" id="kPrev" title="previous track"><span>&#9198;&#xFE0E;</span></button>
+          <button class="key" id="kRew" title="back to start"><span>&#9194;&#xFE0E;</span></button>
           <button class="key wide primary" id="kPlay" title="play"><span>PLAY</span></button>
           <button class="key wide" id="kPause" title="pause"><span>PAUSE</span></button>
           <button class="key wide" id="kStop" title="stop — the tape keeps its place; press again to rewind to the top"><span>STOP</span></button>
-          <button class="key" id="kNext" title="next track"><span>&#9197;</span></button>
+          <button class="key" id="kNext" title="next track"><span>&#9197;&#xFE0E;</span></button>
           <button class="key revkey" id="kRev" aria-pressed="false"
                   title="auto-reverse: when this reel ends, play the next album on the shelf"><span>REV</span></button>
         </div>

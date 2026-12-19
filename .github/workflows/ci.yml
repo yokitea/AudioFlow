@@ -220,7 +220,10 @@ jobs:
       - name: keep the APK
         uses: actions/upload-artifact@v4
         with:
-          name: audioflow-android-installers
+          # Only a signed APK belongs in the release. The debug build (no keystore secrets)
+          # stays a workflow artifact for smoke tests - the release job collects
+          # `audioflow-*-installers` and must never pick a debug APK up.
+          name: ${{ env.KS_B64 != '' && 'audioflow-android-installers' || 'audioflow-android-debug-apk' }}
           path: crates/app/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
 

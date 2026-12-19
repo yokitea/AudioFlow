@@ -47,6 +47,10 @@ SHARED instead, because exact samples through a mixer are not the same promise.
   controls on Linux (MPRIS) and macOS (MPRemoteCommandCenter), and EXCL for direct hardware access
   (ALSA `hw:` on Linux, CoreAudio hog mode on macOS, WASAPI exclusive mode on Windows) - that
   direct access is what lets the lamp read BIT PERFECT instead of SHARED.
+- **Exclusive is a loan of the device.** While a tape plays in EXCL, the deck owns that output:
+  other apps (a browser, a game, a call) go silent on it or report it as in use. Turn EXCL off
+  to share it again, or point them at another output. The device is released as soon as the
+  transport stops - EXCL only exists while a stream does.
 
 ## Using it
 

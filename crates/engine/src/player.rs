@@ -48,17 +48,12 @@ impl Stream {
         }
     }
 
-    /// Exclusive access to the device is actually held right now. Always false where the
-    /// platform has no exclusive mode to hold.
+    /// Exclusive access to the device is actually held right now. Windows only: every caller
+    /// already sits behind `#[cfg(windows)]`, and on other platforms there is no exclusive
+    /// variant to hold.
+    #[cfg(windows)]
     fn is_exclusive(&self) -> bool {
-        #[cfg(windows)]
-        {
-            matches!(self, Stream::Exclusive(_))
-        }
-        #[cfg(not(windows))]
-        {
-            false
-        }
+        matches!(self, Stream::Exclusive(_))
     }
 }
 

@@ -202,8 +202,8 @@ Semua langkah read-only; tidak perlu mengubah kode produksi.
 # Hasil probe perangkat (14 Des 2026)
 
 Probe read-only lewat adb (`dumpsys media.audio_flinger`, `dumpsys media.audio_policy`,
-`getprop`, config vendor). Belum memakai probe AAudio, jadi belum menjawab apakah mode
-EXCLUSIVE benar-benar aktif.
+`getprop`, config vendor). Pertanyaan "apakah mode EXCLUSIVE benar-benar aktif" sudah
+dijawab oleh probe AAudio di bawah untuk 12S Ultra: tidak.
 
 | Device | Model | Android | Thread output | Profil MMAP no-irq | Port DIRECT | Flag BIT_PERFECT di config vendor |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -220,3 +220,72 @@ Detail 12S Ultra:
 - Implikasi: source 48 kHz **berpotensi** bit-perfect bila exclusive MMAP benar-benar terbuka di device ini; source rate lain tetap lewat SRC. `AudioMixerAttributes` BIT_PERFECT kemungkinan besar tidak didukung tanpa flag HAL, tetapi kepastiannya menunggu USB DAC untuk `getSupportedMixerAttributes`.
 
 Samsung S21 belum diukur.
+
+# Hasil probe AAudio (M0) — Xiaomi 12S Ultra (`thor`), 22 Des 2026
+
+Spike `spikes/aaudio-probe`: FFI langsung ke `libaaudio.so` (bukan cpal — cpal tidak
+pernah meminta sharing mode; bukan Oboe, supaya tanpa C++ dan mudah diaudit). minSdk 31;
+simbol API 34/36 (`getHardwareSampleRate/Format/ChannelCount`, `isMMapUsed`) di-resolve
+via dlsym dengan fallback `UNAVAILABLE`. Matrix 4 rate (44.1/48/96/192 kHz) x 4 combo
+(default; EXCLUSIVE; LOW_LATENCY; EXCLUSIVE+LOW_LATENCY), stereo, float dulu (fallback
+int16), nada 440 Hz 4 detik per combo, clock callback vs wall time. Log mentah:
+`adb logcat -s AFProbe` (salinan: `spikes/aaudio-probe/logs/thor-2026-12-22.log`).
+
+## Hasil mentah (16/16 combo; semua open OK, semua granted float 2ch, dev=3, hwfmt=3 I24_PACKED, hwch=2, hw=48000, xrun=0, tanpa slow motion)
+
+| Rate | Combo | Sharing aktual | Perf aktual | Stream rate | burst | cap | eff/span vs stream |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 44100 | default | SHARED | NONE | 44100 | 2658 | 5316 | span 44040 (-0.1%) |
+| 44100 | exclusive | SHARED | NONE | 44100 | 2658 | 5316 | span 43452 (-1.5%) |
+| 44100 | low_latency | SHARED | NONE | 44100 | 882 | 5316 | span 44092 (+0.0%) |
+| 44100 | exclusive+low_latency | SHARED | NONE | 44100 | 882 | 5316 | span 44093 (+0.0%) |
+| 48000 | default | SHARED | NONE | 48000 | 2886 | 5772 | span 47412 (-1.2%) |
+| 48000 | exclusive | SHARED | NONE | 48000 | 2886 | 5772 | span 47392 (-1.3%) |
+| 48000 | low_latency | SHARED | LOW_LATENCY | 48000 | 192 | 1536 | span 47984 (-0.0%) |
+| 48000 | exclusive+low_latency | SHARED | LOW_LATENCY | 48000 | 192 | 1536 | span 47988 (-0.0%) |
+| 96000 | default | SHARED | NONE | 96000 | 5772 | 11544 | span 94825 (-1.2%) |
+| 96000 | exclusive | SHARED | NONE | 96000 | 5772 | 11544 | span 94820 (-1.2%) |
+| 96000 | low_latency | SHARED | NONE | 96000 | 1920 | 11544 | span 95984 (-0.0%) |
+| 96000 | exclusive+low_latency | SHARED | NONE | 96000 | 1920 | 11544 | span 95942 (-0.0%) |
+| 192000 | default | SHARED | NONE | 192000 | 11532 | 23064 | span 189765 (-1.2%) |
+| 192000 | exclusive | SHARED | NONE | 192000 | 11532 | 23064 | span 189836 (-1.1%) |
+| 192000 | low_latency | SHARED | NONE | 192000 | 3840 | 23064 | span 191908 (-0.0%) |
+| 192000 | exclusive+low_latency | SHARED | NONE | 192000 | 3840 | 23064 | span 191971 (-0.0%) |
+
+`isMMapUsed=false` untuk semua 16 combo (simbolnya ADA di SDK 35 — pustakanya lebih baru
+dari API level — dan melaporkan MMAP tidak dipakai). Deviasi span ~1% adalah jitter sleep
+pengukur, bukan slow motion: tidak ada combo yang clock-nya separuh atau ganda dari stream
+rate, jadi kasus "FLAC 192k slow motion" tidak terulang di device ini.
+
+## Temuan
+
+1. **EXCLUSIVE tidak pernah granted.** Semua 16 combo berakhir SHARED, termasuk request
+   eksplisit dengan `aaudio.mmap_exclusive_policy=2`. `isMMapUsed=false` di mana-mana.
+2. **Profil MMAP 48k PCM16 pun tidak aktif**: stream kita granted FLOAT sedangkan profil
+   MMAP device ini PCM16, jadi 48 kHz pun tetap lewat mixer.
+3. **Hardware terkunci 48000 Hz / I24_PACKED / 2ch** (getter dlsym API 34 bekerja di
+   SDK 35). Semua rate stream (44.1–192k) granted sebagai rate stream, tetapi AudioFlinger
+   SRC semuanya ke 48k I24 — **readback rate stream saja bukan kebenaran output**; ini
+   mengonfirmasi layer readback hardware di M1 wajib ada.
+4. **LOW_LATENCY hanya granted di 48 kHz** (burst 192 = 4 ms, cap 1536 = 32 ms); di
+   96/192 kHz diturunkan ke NONE (burst 20 ms). Jalur default burst ~60 ms, cap = 2x burst.
+5. **Format granted FLOAT vs hardware I24_PACKED** → konversi framework terdeteksi;
+   source 48 kHz pun tidak bit-transparan di jalur internal device ini.
+
+## Go/No-Go EXCLUSIVE MMAP — 12S Ultra
+
+**NO-GO** sebagai jalur umum: exclusive tidak pernah granted, MMAP tidak pernah dipakai,
+hardware terkunci 48 kHz I24. Lampu BIT PERFECT device ini (speaker / USB tanpa HAL
+bit-perfect) = **MIXED** dengan alasan "AudioFlinger mixer 48 kHz I24; EXCLUSIVE ditolak
+→ SHARED; isMMapUsed=false". Satu-satunya jalur tersisa: `AudioMixerAttributes`
+BIT_PERFECT untuk USB (API 34+, SDK 35 lolos gate) — verifikasi butuh USB DAC, belum ada.
+
+## Dampak ke plan M0–M5
+
+- M0 selesai untuk 12S Ultra: pola FFI + readback + clock measurement di spike ini
+  menjadi rujukan backend engine (M1).
+- Fallback `UNAVAILABLE` terbukti: probe tidak crash di device tanpa simbol; di Redmi
+  13C (SDK 33) getter hardware akan UNAVAILABLE — belum diuji di sana.
+- `isMMapUsed` via dlsym bekerja di SDK 35 (diprediksi "UNAVAILABLE" di plan karena
+  API 36 — ternyata simbolnya sudah ada di pustaka device; lebih baik dlsym daripada
+  trusting API level).

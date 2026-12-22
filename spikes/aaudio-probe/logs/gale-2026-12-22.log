@@ -1,0 +1,80 @@
+--------- beginning of main
+12-22 13:49:39.799  5901  5978 I AFProbe : aaprobe: matrix start: rates=[44100, 48000, 96000, 192000] combos=default,exclusive,low_latency,exclusive+low_latency
+12-22 13:49:39.813  5901  5978 I AFProbe : aaprobe: optional api: hw_rate=UNAVAILABLE hw_format=UNAVAILABLE hw_channels=UNAVAILABLE isMMapUsed=present
+12-22 13:49:39.915  5901  5978 I AFProbe : aaprobe: OPEN rate=44100 combo=default OK fmt=float ch=2 stream=44100 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=472 cap=1418 cb=unspecified state=OPEN
+12-22 13:49:39.915  5901  5978 I AFProbe : aaprobe:   combo=default isMMapUsed=false
+12-22 13:49:43.978  5901  5978 I AFProbe : aaprobe: PLAY rate=44100 combo=default frames=171336 wall=4.000s eff=42829.5Hz span=44122.6Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:49:44.007  5901  5978 I AFProbe : aaprobe: OPEN rate=44100 combo=exclusive OK fmt=float ch=2 stream=44100 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=709 cap=2127 cb=unspecified state=OPEN
+12-22 13:49:44.007  5901  5978 I AFProbe : aaprobe:   combo=exclusive isMMapUsed=false
+12-22 13:49:48.028  5901  5978 I AFProbe : aaprobe: PLAY rate=44100 combo=exclusive frames=177821 wall=4.000s eff=44449.9Hz span=44089.4Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:49:48.058  5901  5978 I AFProbe : aaprobe: OPEN rate=44100 combo=low_latency OK fmt=float ch=2 stream=44100 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=709 cap=2127 cb=unspecified state=OPEN
+12-22 13:49:48.058  5901  5978 I AFProbe : aaprobe:   combo=low_latency isMMapUsed=false
+12-22 13:49:52.068  5901  5978 I AFProbe : aaprobe: PLAY rate=44100 combo=low_latency frames=177821 wall=4.000s eff=44450.1Hz span=44089.8Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:49:52.100  5901  5978 I AFProbe : aaprobe: OPEN rate=44100 combo=exclusive+low_latency OK fmt=float ch=2 stream=44100 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=709 cap=2127 cb=unspecified state=OPEN
+12-22 13:49:52.101  5901  5978 I AFProbe : aaprobe:   combo=exclusive+low_latency isMMapUsed=false
+12-22 13:49:56.111  5901  5978 I AFProbe : aaprobe: PLAY rate=44100 combo=exclusive+low_latency frames=179232 wall=4.000s eff=44803.8Hz span=44231.7Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:49:56.144  5901  5978 I AFProbe : aaprobe: OPEN rate=48000 combo=default OK fmt=float ch=2 stream=48000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=1155 cap=2310 cb=unspecified state=OPEN
+12-22 13:49:56.144  5901  5978 I AFProbe : aaprobe:   combo=default isMMapUsed=false
+12-22 13:50:00.160  5901  5978 I AFProbe : aaprobe: PLAY rate=48000 combo=default frames=195078 wall=4.001s eff=48763.0Hz span=47987.2Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:00.193  5901  5978 I AFProbe : aaprobe: OPEN rate=48000 combo=exclusive OK fmt=float ch=2 stream=48000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=1155 cap=2310 cb=unspecified state=OPEN
+12-22 13:50:00.193  5901  5978 I AFProbe : aaprobe:   combo=exclusive isMMapUsed=false
+12-22 13:50:04.214  5901  5978 I AFProbe : aaprobe: PLAY rate=48000 combo=exclusive frames=194040 wall=4.000s eff=48504.1Hz span=47920.9Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:04.243  5901  5978 I AFProbe : aaprobe: OPEN rate=48000 combo=low_latency OK fmt=float ch=2 stream=48000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=LOW_LATENCY dev=3 burst=256 cap=2048 cb=unspecified state=OPEN
+12-22 13:50:04.243  5901  5978 I AFProbe : aaprobe:   combo=low_latency isMMapUsed=false
+12-22 13:50:08.253  5901  5978 I AFProbe : aaprobe: PLAY rate=48000 combo=low_latency frames=194048 wall=4.000s eff=48506.5Hz span=47989.2Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:08.276  5901  5978 I AFProbe : aaprobe: OPEN rate=48000 combo=exclusive+low_latency OK fmt=float ch=2 stream=48000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=LOW_LATENCY dev=3 burst=256 cap=2048 cb=unspecified state=OPEN
+12-22 13:50:08.276  5901  5978 I AFProbe : aaprobe:   combo=exclusive+low_latency isMMapUsed=false
+12-22 13:50:12.285  5901  5978 I AFProbe : aaprobe: PLAY rate=48000 combo=exclusive+low_latency frames=193536 wall=4.000s eff=48378.5Hz span=47989.1Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:12.308  5901  5978 I AFProbe : aaprobe: OPEN rate=96000 combo=default OK fmt=float ch=2 stream=96000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=1540 cap=4620 cb=unspecified state=OPEN
+12-22 13:50:12.308  5901  5978 I AFProbe : aaprobe:   combo=default isMMapUsed=false
+12-22 13:50:16.321  5901  5978 I AFProbe : aaprobe: PLAY rate=96000 combo=default frames=388080 wall=4.000s eff=97010.8Hz span=96479.8Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:16.351  5901  5978 I AFProbe : aaprobe: OPEN rate=96000 combo=exclusive OK fmt=float ch=2 stream=96000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=1540 cap=4620 cb=unspecified state=OPEN
+12-22 13:50:16.352  5901  5978 I AFProbe : aaprobe:   combo=exclusive isMMapUsed=false
+12-22 13:50:20.369  5901  5978 I AFProbe : aaprobe: PLAY rate=96000 combo=exclusive frames=388620 wall=4.001s eff=97142.6Hz span=95725.5Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:20.406  5901  5978 I AFProbe : aaprobe: OPEN rate=96000 combo=low_latency OK fmt=float ch=2 stream=96000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=1540 cap=4620 cb=unspecified state=OPEN
+12-22 13:50:20.406  5901  5978 I AFProbe : aaprobe:   combo=low_latency isMMapUsed=false
+12-22 13:50:24.422  5901  5978 I AFProbe : aaprobe: PLAY rate=96000 combo=low_latency frames=388620 wall=4.001s eff=97123.9Hz span=95688.8Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:24.457  5901  5978 I AFProbe : aaprobe: OPEN rate=96000 combo=exclusive+low_latency OK fmt=float ch=2 stream=96000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=1540 cap=4620 cb=unspecified state=OPEN
+12-22 13:50:24.457  5901  5978 I AFProbe : aaprobe:   combo=exclusive+low_latency isMMapUsed=false
+12-22 13:50:28.470  5901  5978 I AFProbe : aaprobe: PLAY rate=96000 combo=exclusive+low_latency frames=388080 wall=4.000s eff=97011.1Hz span=96480.3Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:28.502  5901  5978 I AFProbe : aaprobe: OPEN rate=192000 combo=default OK fmt=float ch=2 stream=192000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=3076 cap=9228 cb=unspecified state=OPEN
+12-22 13:50:28.502  5901  5978 I AFProbe : aaprobe:   combo=default isMMapUsed=false
+12-22 13:50:32.518  5901  5978 I AFProbe : aaprobe: PLAY rate=192000 combo=default frames=777228 wall=4.001s eff=194277.9Hz span=190407.0Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:32.548  5901  5978 I AFProbe : aaprobe: OPEN rate=192000 combo=exclusive OK fmt=float ch=2 stream=192000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=3076 cap=9228 cb=unspecified state=OPEN
+12-22 13:50:32.548  5901  5978 I AFProbe : aaprobe:   combo=exclusive isMMapUsed=false
+12-22 13:50:36.568  5901  5978 I AFProbe : aaprobe: PLAY rate=192000 combo=exclusive frames=777228 wall=4.000s eff=194284.0Hz span=193490.1Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:36.605  5901  5978 I AFProbe : aaprobe: OPEN rate=192000 combo=low_latency OK fmt=float ch=2 stream=192000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=3076 cap=9228 cb=unspecified state=OPEN
+12-22 13:50:36.605  5901  5978 I AFProbe : aaprobe:   combo=low_latency isMMapUsed=false
+12-22 13:50:40.620  5901  5978 I AFProbe : aaprobe: PLAY rate=192000 combo=low_latency frames=777228 wall=4.000s eff=194290.4Hz span=193502.9Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:40.655  5901  5978 I AFProbe : aaprobe: OPEN rate=192000 combo=exclusive+low_latency OK fmt=float ch=2 stream=192000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=3076 cap=9228 cb=unspecified state=OPEN
+12-22 13:50:40.655  5901  5978 I AFProbe : aaprobe:   combo=exclusive+low_latency isMMapUsed=false
+12-22 13:50:44.672  5901  5978 I AFProbe : aaprobe: PLAY rate=192000 combo=exclusive+low_latency frames=777228 wall=4.001s eff=194254.1Hz span=191645.7Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:44.672  5901  5978 I AFProbe : aaprobe: matrix done
+12-22 13:50:44.956  5901  6240 I AFProbe : aaprobe: matrix start: rates=[44100, 48000, 96000, 192000] combos=default,exclusive,low_latency,exclusive+low_latency
+12-22 13:50:44.956  5901  6240 I AFProbe : aaprobe: optional api: hw_rate=UNAVAILABLE hw_format=UNAVAILABLE hw_channels=UNAVAILABLE isMMapUsed=present
+12-22 13:50:44.993  5901  6240 I AFProbe : aaprobe: OPEN rate=44100 combo=default OK fmt=float ch=2 stream=44100 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=709 cap=2127 cb=unspecified state=OPEN
+12-22 13:50:44.993  5901  6240 I AFProbe : aaprobe:   combo=default isMMapUsed=false
+12-22 13:50:49.028  5901  6240 I AFProbe : aaprobe: PLAY rate=44100 combo=default frames=177821 wall=4.001s eff=44447.7Hz span=44085.0Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:49.058  5901  6240 I AFProbe : aaprobe: OPEN rate=44100 combo=exclusive OK fmt=float ch=2 stream=44100 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=709 cap=2127 cb=unspecified state=OPEN
+12-22 13:50:49.058  5901  6240 I AFProbe : aaprobe:   combo=exclusive isMMapUsed=false
+12-22 13:50:53.082  5901  6240 I AFProbe : aaprobe: PLAY rate=44100 combo=exclusive frames=177821 wall=4.001s eff=44448.3Hz span=44086.2Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:53.121  5901  6240 I AFProbe : aaprobe: OPEN rate=44100 combo=low_latency OK fmt=float ch=2 stream=44100 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=709 cap=2127 cb=unspecified state=OPEN
+12-22 13:50:53.121  5901  6240 I AFProbe : aaprobe:   combo=low_latency isMMapUsed=false
+12-22 13:50:57.139  5901  6240 I AFProbe : aaprobe: PLAY rate=44100 combo=low_latency frames=179232 wall=4.001s eff=44800.3Hz span=44224.8Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:50:57.170  5901  6240 I AFProbe : aaprobe: OPEN rate=44100 combo=exclusive+low_latency OK fmt=float ch=2 stream=44100 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=709 cap=2127 cb=unspecified state=OPEN
+12-22 13:50:57.170  5901  6240 I AFProbe : aaprobe:   combo=exclusive+low_latency isMMapUsed=false
+12-22 13:51:01.188  5901  6240 I AFProbe : aaprobe: PLAY rate=44100 combo=exclusive+low_latency frames=177821 wall=4.001s eff=44446.2Hz span=44082.0Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:51:01.224  5901  6240 I AFProbe : aaprobe: OPEN rate=48000 combo=default OK fmt=float ch=2 stream=48000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=1155 cap=2310 cb=unspecified state=OPEN
+12-22 13:51:01.224  5901  6240 I AFProbe : aaprobe:   combo=default isMMapUsed=false
+12-22 13:51:05.243  5901  6240 I AFProbe : aaprobe: PLAY rate=48000 combo=default frames=194040 wall=4.000s eff=48505.7Hz span=47924.0Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:51:05.280  5901  6240 I AFProbe : aaprobe: OPEN rate=48000 combo=exclusive OK fmt=float ch=2 stream=48000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=1155 cap=2310 cb=unspecified state=OPEN
+12-22 13:51:05.280  5901  6240 I AFProbe : aaprobe:   combo=exclusive isMMapUsed=false
+12-22 13:51:09.304  5901  6240 I AFProbe : aaprobe: PLAY rate=48000 combo=exclusive frames=194040 wall=4.001s eff=48503.8Hz span=47920.2Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:51:09.341  5901  6240 I AFProbe : aaprobe: OPEN rate=48000 combo=low_latency OK fmt=float ch=2 stream=48000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=LOW_LATENCY dev=3 burst=256 cap=2048 cb=unspecified state=OPEN
+12-22 13:51:09.342  5901  6240 I AFProbe : aaprobe:   combo=low_latency isMMapUsed=false
+12-22 13:51:13.353  5901  6240 I AFProbe : aaprobe: PLAY rate=48000 combo=low_latency frames=194048 wall=4.000s eff=48507.6Hz span=47991.3Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:51:13.367  5901  6240 I AFProbe : aaprobe: OPEN rate=48000 combo=exclusive+low_latency OK fmt=float ch=2 stream=48000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=LOW_LATENCY dev=3 burst=256 cap=2048 cb=unspecified state=OPEN
+12-22 13:51:13.367  5901  6240 I AFProbe : aaprobe:   combo=exclusive+low_latency isMMapUsed=false
+12-22 13:51:17.378  5901  6240 I AFProbe : aaprobe: PLAY rate=48000 combo=exclusive+low_latency frames=193280 wall=4.001s eff=48313.7Hz span=47987.4Hz xrun=0 stop=OK close=OK state_after=STOPPING slow_motion=no bitperfect_candidate=NO
+12-22 13:51:17.395  5901  6240 I AFProbe : aaprobe: OPEN rate=96000 combo=default OK fmt=float ch=2 stream=96000 hw=UNAVAILABLE hwfmt=UNAVAILABLE hwch=UNAVAILABLE sharing=SHARED perf=NONE dev=3 burst=1540 cap=4620 cb=unspecified state=OPEN
+12-22 13:51:17.395  5901  6240 I AFProbe : aaprobe:   combo=default isMMapUsed=false

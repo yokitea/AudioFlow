@@ -40,24 +40,26 @@ Total: sekitar 12-20 hari kerja, tergantung ketersediaan DAC USB.
 
 ## Action Items
 
-### M0 - Probe & baseline (bisa dikerjakan sekarang, tanpa DAC)
+### M0 - Probe & baseline (selesai 22 Des 2026)
 
-- [ ] Buat spike probe AAudio `spikes/aaudio-probe` (Rust cdylib + Activity Kotlin minimal,
+- [x] Buat spike probe AAudio `spikes/aaudio-probe` (Rust cdylib + Activity Kotlin minimal,
       pola sama seperti `spikes/stereo-probe`). Pakai FFI AAudio langsung lewat `ndk`/`ndk-sys`,
       bukan cpal (cpal tidak pernah meminta sharing mode).
-- [ ] Buka 4 kombinasi untuk tiap rate (44.1, 48, 96, 192): default; EXCLUSIVE; LOW_LATENCY;
+- [x] Buka 4 kombinasi untuk tiap rate (44.1, 48, 96, 192): default; EXCLUSIVE; LOW_LATENCY;
       EXCLUSIVE+LOW_LATENCY.
-- [ ] Catat per kombinasi: requested vs actual sharing mode, performance mode,
+- [x] Catat per kombinasi: requested vs actual sharing mode, performance mode,
       `AAudioStream_getSampleRate`, `AAudioStream_getHardwareSampleRate` (dlsym, API 34+),
       `AAudioStream_getFormat`, `getChannelCount`, `getDeviceId`, `AAudioStream_isMMapUsed`
       (dlsym, API 36), `getFramesPerBurst`, buffer size.
-- [ ] Mainkan nada 4 detik dan ukur clock callback vs waktu dinding untuk mendeteksi "slow
+- [x] Mainkan nada 4 detik dan ukur clock callback vs waktu dinding untuk mendeteksi "slow
       motion" (kasus FLAC 192k di Redmi).
-- [ ] Tambah helper `dlsym` di spike dengan fallback `UNAVAILABLE` supaya aman di minSdk 31.
-- [ ] Jalankan di Redmi 13C (SDK 33), 12S Ultra (SDK 35), dan Samsung Galaxy A21s (catat SDK-nya).
-- [ ] Tulis tabel hasil ke `docs/BITPERFECT_ANDROID.md` (bagian "Hasil probe perangkat").
-- [ ] Tentukan keputusan: apakah EXCLUSIVE MMAP layak dikejar untuk M1 di tiap device.
-- [ ] **DoD M0:** tabel hasil lengkap di dokumen + keputusan go/no-go tertulis.
+- [x] Tambah helper `dlsym` di spike dengan fallback `UNAVAILABLE` supaya aman di minSdk 31.
+- [x] Jalankan di Redmi 13C (SDK 33), 12S Ultra (SDK 35), dan Samsung Galaxy A21s (SDK 31).
+- [x] Tulis tabel hasil ke `docs/BITPERFECT_ANDROID.md` (bagian "Hasil probe perangkat").
+- [x] Tentukan keputusan: apakah EXCLUSIVE MMAP layak dikejar untuk M1 di tiap device.
+- [x] **DoD M0:** tabel hasil lengkap di dokumen + keputusan go/no-go tertulis.
+  > Hasil: 12S Ultra & Redmi 13C NO-GO (exclusive tidak pernah granted); Galaxy A21s
+  > **GO parsial** (EXCLUSIVE MMAP 48 kHz PCM16). Detail: `docs/BITPERFECT_ANDROID.md`.
 
 ### M1 - Backend AAudio + readback di engine
 

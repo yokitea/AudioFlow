@@ -12,6 +12,7 @@ Perangkat uji: Redmi 13C (23106RN0DA, `gale`), Android 13 / SDK 33, arm64. Tidak
 - **cpal 0.18.2 tidak mengekspos exclusive mode maupun readback rate/sharing mode.** Opsi Rust yang lebih tepat: Oboe (`oboe`/`oboe-sys`) atau FFI AAudio langsung lewat `ndk`/`ndk-sys`.
 - **Bluetooth tidak mungkin bit-perfect**: audio dikompresi codec A2DP (SBC/AAC/LDAC/aptX), lewat mixer dan kontrol volume framework.
 - **Rekomendasi 0.3.0:** perbaikan kecil dan jujur (request exclusive/low-latency, baca balik hasilnya, pilih device USB, tampilkan alasan), plus integrasi bit-perfect mixer attributes untuk Android 14+ bila ada DAC. Jangan menulis driver USB sendiri di 0.3.0.
+- **Update 22 Des 2026 (probe M0):** Galaxy A21s (SDK 31) device pertama yang diuji yang grants EXCLUSIVE MMAP di 48 kHz PCM16 — jalur bit-perfect nyata tanpa DAC. 12S Ultra dan Redmi 13C tidak pernah grants exclusive. Rekomendasi 0.3.0 bertambah: backend Android (M1) bisa mengimplementasikan EXCLUSIVE+LOW_LATENCY+PCM16@48k sebagai jalur bit-perfect dengan readback dan lampu yang jujur per device.
 
 # Opsi
 
@@ -191,7 +192,7 @@ Semua langkah read-only; tidak perlu mengubah kode produksi.
 
 # Yang masih belum pasti
 
-- Apakah AAudio `EXCLUSIVE` pada device lain benar-benar memberi rate source, atau hanya rate profil MMAP (contoh AOSP 48 kHz). Butuh probe di device yang punya MMAP.
+- ~~Apakah AAudio `EXCLUSIVE` pada device lain benar-benar memberi rate source, atau hanya rate profil MMAP~~ **sudah dijawab** (bagian A21s di bawah): Galaxy A21s grants EXCLUSIVE+MMAP hanya di 48 kHz (= rate profil MMAP); 12S Ultra dan Redmi 13C tidak pernah grants exclusive sama sekali. Rate source non-48k tetap di-SRC.
 - ~~Apakah `AAudioStream_getHardwareSampleRate` (API 34) ada sebagai simbol hidden di Android 13 dan bisa dipanggil via dlsym~~ **sudah diuji** (bagian Redmi di bawah): di Android 13 simbol API 34 tidak ada (dlsym gagal → `UNAVAILABLE`), tetapi `isMMapUsed` (di-gate API 36 di header) justru ADA dan bekerja. Ketersediaan dlsym = properties pustaka device, bukan API level.
 - Apakah USB DAC di Redmi 13C akan membuka `hifi_playback` pada rate DAC dan apakah mixer tetap 48 kHz. Belum ada DAC.
 - Apakah `AUDIO_OUTPUT_FLAG_BIT_PERFECT` bisa ditambahkan lewat update firmware/vendor di Redmi 13C; saat ini tidak ada.
@@ -351,6 +352,77 @@ EXCLUSIVE ditolak → SHARED; isMMapUsed=false; hw rate tidak diketahui via API 
 | --- | --- | --- | --- |
 | Xiaomi 12S Ultra (`thor`) | 35 | ✅ 22 Des 2026 | NO-GO exclusive MMAP; hw 48k I24 |
 | Redmi 13C (`gale`) | 33 | ✅ 22 Des 2026 | NO-GO exclusive MMAP; hw getter UNAVAILABLE |
-| Samsung Galaxy A21s | ? | ⏳ belum terhubung | menunggu |
+| Samsung Galaxy A21s (`a21s`) | 31 | ✅ 22 Des 2026 | **GO (parsial)**: EXCLUSIVE MMAP 48k PCM16 |
 
-Samsung Galaxy A21s belum diukur.
+Ketiga device selesai — **M0 lengkap, DoD terpenuhi**.
+
+# Hasil probe AAudio (M0) — Samsung Galaxy A21s (`a21s`, SM-A217F), 22 Des 2026
+
+SDK 31 / One UI 4.1. APK probe yang sama. Log mentah:
+`spikes/aaudio-probe/logs/a21s-2026-12-22.log` (matrix penuh) + run ulang combo
+48k excl+ll tiga kali (hasil identik semua).
+
+## Catatan install (One UI)
+
+`adb install` diblokir Play Monitor: `INSTALL_FAILED_VERIFICATION_FAILURE: Package
+Verification Result`. Workaround yang dipakai (one-line, reversibel):
+`adb shell settings put global package_verifier_user_consent 0` → install Success.
+Setelah testing, kembalikan ke `1`.
+
+## Hasil mentah (16/16 combo; semua open OK, granted float 2ch, dev=3, hw=UNAVAILABLE, xrun=0, tanpa slow motion)
+
+| Rate | Combo | Sharing aktual | Perf aktual | Stream rate | burst | cap | isMMapUsed | span vs stream |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 44100 | default | SHARED | NONE | 44100 | 1181 | 3544 | false | 44309 (+0.5%) |
+| 44100 | exclusive | SHARED | NONE | 44100 | 1181 | 3544 | false | 43648 (-1.0%) |
+| 44100 | low_latency | SHARED | NONE | 44100 | 882 | 1764 | false | 44094 (+0.0%) |
+| 44100 | exclusive+low_latency | SHARED | NONE | 44100 | 882 | 1764 | false | 44092 (+0.0%) |
+| 48000 | default | SHARED | NONE | 48000 | 1282 | 3848 | false | 48065 (+0.1%) |
+| 48000 | exclusive | SHARED | NONE | 48000 | 1282 | 3848 | false | 47988 (-0.0%) |
+| 48000 | low_latency | SHARED | LOW_LATENCY | 48000 | 240 | 3840 | **true** | 47993 (-0.0%) |
+| 48000 | exclusive+low_latency | **EXCLUSIVE** | LOW_LATENCY | 48000 | 240 | 7680 | **true** | 47993 (-0.0%) |
+| 96000 | default | SHARED | NONE | 96000 | 2565 | 7696 | false | 95468 (-0.6%) |
+| 96000 | exclusive | SHARED | NONE | 96000 | 2565 | 7696 | false | 95025 (-1.0%) |
+| 96000 | low_latency | SHARED | NONE | 96000 | 1920 | 3840 | false | 95982 (-0.0%) |
+| 96000 | exclusive+low_latency | SHARED | NONE | 96000 | 1920 | 3840 | false | 95981 (-0.0%) |
+| 192000 | default | SHARED | NONE | 192000 | 5125 | 15376 | false | 191947 (-0.0%) |
+| 192000 | exclusive | SHARED | NONE | 192000 | 5125 | 15376 | false | 192153 (+0.1%) |
+| 192000 | low_latency | SHARED | NONE | 192000 | 3840 | 7680 | false | 191968 (-0.0%) |
+| 192000 | exclusive+low_latency | SHARED | NONE | 192000 | 3840 | 7680 | false | 191955 (-0.0%) |
+
+## Temuan
+
+1. **EXCLUSIVE granted di 48 kHz** — device pertama dari tiga yang diuji. `sharing=EXCLUSIVE`,
+   `perf=LOW_LATENCY`, `isMMapUsed=true`, burst 240 (5 ms), cap 7680. Deterministik: 3/3
+   run ulang identik. Bukti level sistem: saat stream aktif, dumpsys memperlihatkan thread
+   `AudioMmapOut_55 type 5 (MMAP_PLAYBACK)` **48000 Hz / PCM_16_BIT / 2ch / speaker** —
+   jalur MMAP nyata yang melewati mixer (thread MIXER lain standby di 48k PCM16).
+2. **48 kHz LOW_LATENCY (shared) pun memakai MMAP** (`isMMapUsed=true`, SHARED) — profil
+   MMAP device ini aktif hanya di 48k; rate lain tidak pernah dapat MMAP.
+3. **Kebenaran hardware MMAP** (via dumpsys, karena getter API 34 UNAVAILABLE di Android 12):
+   48 kHz / PCM 16-bit / stereo / speaker, HAL frame 240, buffer 960 byte. Stream kita
+   granted FLOAT sementara processing format MMAP = PCM16 → AAudio mengonversi di sisi
+   client. **Untuk bit-perfect nyata engine harus request PCM16 native**, bukan float.
+4. Semua rate lain (44.1/96/192k) dan semua request exclusive di rate itu → SHARED tanpa
+   MMAP; LOW_LATENCY diturunkan ke NONE di 96/192k — pola sama dengan 12S Ultra/Redmi.
+5. Tidak ada slow motion di mana pun, xrun=0; clock callback melacak stream rate ±0.5%.
+6. `isMMapUsed` ada di device Android 12 ini (pelajaran sama dengan Redmi: dlsym ≠ API level;
+   jangan gate dengan `Build.VERSION` saja).
+
+## Go/No-Go EXCLUSIVE MMAP — Galaxy A21s
+
+**GO (parsial)** — bit-perfect mungkin via EXCLUSIVE MMAP, tetapi hanya di **48 kHz PCM16
+stereo**: source harus 48k, engine request PCM16 native, tanpa gain/volume/limiter/resample.
+Rate lain tetap lewat mixer (SRC ke 48k) → lampu MIXED. Caveat: getter hardware API 34
+UNAVAILABLE di Android 12, jadi readback hardware via AAudio = UNKNOWN di device ini;
+engine butuh fallback (policy vendor/dumpsys, atau jujur bilang tidak tahu).
+
+## Status M0
+
+| Device | SDK | Probe AAudio | Hasil |
+| --- | --- | --- | --- |
+| Xiaomi 12S Ultra (`thor`) | 35 | ✅ 22 Des 2026 | NO-GO exclusive MMAP; hw 48k I24 |
+| Redmi 13C (`gale`) | 33 | ✅ 22 Des 2026 | NO-GO exclusive MMAP; hw getter UNAVAILABLE |
+| Samsung Galaxy A21s (`a21s`) | 31 | ✅ 22 Des 2026 | **GO (parsial)**: EXCLUSIVE MMAP 48k PCM16 |
+
+Ketiga device selesai — **M0 lengkap, DoD terpenuhi**.

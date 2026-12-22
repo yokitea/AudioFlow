@@ -27,14 +27,14 @@ masuk hanya setelah jalur PCM bit-perfect terbukti dengan DAC fisik.
 
 ## Milestone dan estimasi
 
-| Milestone | Isi | Estimasi |
-| --- | --- | --- |
-| M0 | Probe & baseline di 3 device | 1-2 hari |
-| M1 | Backend AAudio + readback di engine | 3-5 hari |
-| M2 | UI truth states | 2-3 hari |
-| M3 | USB DAC + AudioMixerAttributes | 3-5 hari (butuh DAC) |
-| M4 | DoP (kondisional) | 2-4 hari |
-| M5 | Rilis 0.3.0 | 1 hari |
+| Milestone | Isi | Estimasi | Status |
+| --- | --- | --- | --- |
+| M0 | Probe & baseline di 3 device | 1-2 hari | **selesai** |
+| M1 | Backend AAudio + readback di engine | 3-5 hari | **selesai** |
+| M2 | UI truth states | 2-3 hari | |
+| M3 | USB DAC + AudioMixerAttributes | 3-5 hari (butuh DAC) | |
+| M4 | DoP (kondisional) | 2-4 hari | |
+| M5 | Rilis 0.3.0 | 1 hari | |
 
 Total: sekitar 12-20 hari kerja, tergantung ketersediaan DAC USB.
 
@@ -61,33 +61,58 @@ Total: sekitar 12-20 hari kerja, tergantung ketersediaan DAC USB.
   > Hasil: 12S Ultra & Redmi 13C NO-GO (exclusive tidak pernah granted); Galaxy A21s
   > **GO parsial** (EXCLUSIVE MMAP 48 kHz PCM16). Detail: `docs/BITPERFECT_ANDROID.md`.
 
-### M1 - Backend AAudio + readback di engine
+### M1 - Backend AAudio + readback di engine (selesai 22 Des 2026)
 
-- [ ] Tambah dependency Android-only di `crates/engine/Cargo.toml` (`ndk-sys`/`libc`;
+- [x] Tambah dependency Android-only di `crates/engine/Cargo.toml` (`ndk-sys`/`libc`;
       bukan Oboe, supaya tanpa C++ dan mudah diaudit).
-- [ ] Buat `crates/engine/src/aaudio.rs` (cfg Android) berisi wrapper AMAN untuk:
+      > `libc` sebagai target-specific dep Android; `ndk-sys` tidak dibutuhkan karena semua
+      > pemanggilan lewat `extern "C"` + `dlsym` langsung (pola spike).
+- [x] Buat `crates/engine/src/aaudio.rs` (cfg Android) berisi wrapper AMAN untuk:
       builder (format, channel, rate, device id, sharing mode, performance mode), stream,
       dan readback (`AaudioReality`).
-- [ ] Implementasikan `dlsym` untuk simbol API 34/36 (`getHardwareSampleRate`,
+      > `probe()` (pertanyaan, stream ditutup lagi) + `AaudioStream` (playback nyata:
+      open/start/measured_hz/reality/play/pause + Drop yang stop-close-free berurutan).
+      Device id tidak di-set eksplisit: AAudio memilih device default, dan readback
+      melaporkan `device_id` yang benar-benar dipakai.
+- [x] Implementasikan `dlsym` untuk simbol API 34/36 (`getHardwareSampleRate`,
       `getHardwareFormat`, `getHardwareChannelCount`, `isMMapUsed`) dengan fallback aman.
-- [ ] Tambah `OutputReality` di `crates/engine/src/model.rs`:
+      > `dlopen(libaaudio.so)` + `dlsym` per simbol; yang tidak ada dilaporkan `None`
+      (jujur, bukan diam-diam nol).
+- [x] Tambah `OutputReality` di `crates/engine/src/model.rs`:
       `requested_rate, stream_rate, hardware_rate, sharing, performance, mmap_used, format,
       channels, device_id, accepted`, semua dengan `#[serde(default)]` agar snapshot lama tetap
       terbaca.
-- [ ] Ubah `crates/engine/src/device.rs`: di Android, buka stream pada **rate source** dengan
+      > Plus enum `Sharing`/`Performance`/`WireFormat`/`OutputState`, `grants_exclusive()`
+      (gerbang terima) dan `verdict()` (lampu BIT PERFECT / MIXED / UNKNOWN), field `output`
+      di `DeckState`, dan 12 unit test state machine.
+- [x] Ubah `crates/engine/src/device.rs`: di Android, buka stream pada **rate source** dengan
       EXCLUSIVE+LOW_LATENCY; terima hanya bila readback lolos (rate sama, MMAP/EXCLUSIVE,
       format/channel tidak dikonversi, clock tidak slow motion).
-- [ ] Kalau readback gagal: tutup stream, buka lagi dengan perilaku sekarang (pin rate device,
+      > `Plan.exclusive` baru: probe di `plan()` lolos semua gerbang -> plan exclusive di
+      rate source (S16 carrier Int16 native temuan M0; sisanya F32). Gerbang slow-motion
+      ukurannya di player (300 ms frames-vs-wall-time), bukan di plan.
+- [x] Kalau readback gagal: tutup stream, buka lagi dengan perilaku sekarang (pin rate device,
       shared) - tanpa mengubah jalur desktop.
-- [ ] Pastikan `Plan` tetap membawa alasan SRC (source_rate != device_rate) sehingga
+      > Attempt exclusive pakai ring+feeder sendiri; ditolak -> teardown, replan pinned ke
+      clock device, jatuh ke jalur shared yang ada. Jalur desktop tidak tersentuh sama sekali
+      (semua blok `#[cfg(target_os = "android")]`).
+- [x] Pastikan `Plan` tetap membawa alasan SRC (source_rate != device_rate) sehingga
       `PipelineFacts::bit_perfect` tidak pernah bohong.
-- [ ] Unit test: state machine accept/reject dengan readback palsu (exclusive+mmap+rate cocok ->
+      > Plan exclusive selalu `source_rate == rate, needs_resample = false`; lampu menilai
+      carrier yang benar-benar sampai DAC (`carries_losslessly` baca `plan.sample_format`).
+- [x] Unit test: state machine accept/reject dengan readback palsu (exclusive+mmap+rate cocok ->
       diterima; shared -> ditolak; rate beda -> ditolak; hardware rate tidak diketahui -> unknown),
       plus test fallback tidak mengubah perilaku desktop.
-- [ ] `cargo fmt --check`, `cargo clippy --target aarch64-linux-android -- -D warnings`,
+      > 12 test di `model.rs` (termasuk mmap `None` toleran dan mmap `false` ditolak);
+      fallback struktural: semua kode exclusive cfg-Android, desktop diverifikasi dengan
+      `cargo check` + clippy + test suite penuh.
+- [x] `cargo fmt --check`, `cargo clippy --target aarch64-linux-android -- -D warnings`,
       `cargo test -p audioflow-engine`.
-- [ ] **DoD M1:** engine memakai jalur exclusive hanya saat terbukti; semua test hijau; build
+      > Semuanya hijau (53 lib test + integration; clippy desktop & Android `-D warnings`).
+- [x] **DoD M1:** engine memakai jalur exclusive hanya saat terbukti; semua test hijau; build
       desktop tidak berubah perilaku.
+  > Hasil: commit `07c25ba`. A21s (satu-satunya GO) akan ambil jalur exclusive saat source
+  > 48 kHz + S16; device lain dan source rate lain tetap shared seperti sebelumnya.
 
 ### M2 - UI truth states
 

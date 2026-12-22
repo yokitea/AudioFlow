@@ -233,6 +233,12 @@ pub struct DeckState {
     /// mode; the deck shows this instead of pretending the device is exclusive.
     #[serde(default)]
     pub exclusive_error: Option<String>,
+    /// What the output device actually granted on the Android AAudio path (M1 of
+    /// docs/BITPERFECT_PLAN.md): sharing mode, real rate, container, and MMAP state, read back
+    /// after the stream opened. `None` on desktop platforms and on Android when no exclusive
+    /// probe ran. M2's lamp reads this instead of trusting the request.
+    #[serde(default)]
+    pub output: Option<OutputReality>,
     /// Callbacks that arrived late against their own period: the OS stopped scheduling the audio
     /// thread. Distinct from `underrun_frames`, which counts silence the stream itself wrote.
     pub cb_late: u32,
@@ -268,6 +274,165 @@ pub struct PipelineFacts {
     pub source_bits: BitDepth,
     /// True when the source is DSD. The decimation is filtering, so `bit_perfect` cannot hold.
     pub dsd: bool,
+}
+
+/// AAudio sharing mode, as the readback reports it - never as the request asked for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Sharing {
+    /// The stream could not be read back, or no readback exists on this platform.
+    #[default]
+    Unknown,
+    Shared,
+    Exclusive,
+    NonRealtime,
+}
+
+/// AAudio performance mode, as the readback reports it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum Performance {
+    #[default]
+    Unknown,
+    /// `AAUDIO_PERFORMANCE_MODE_NONE` - the device's standard path.
+    Off,
+    LowLatency,
+}
+
+/// The PCM container the stream actually hands the device.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WireFormat {
+    #[default]
+    Unknown,
+    Int16,
+    Float,
+}
+
+/// The three lamp states the Android path can express (M2 of docs/BITPERFECT_PLAN.md). The old
+/// `PipelineFacts::bit_perfect` cannot say "we cannot prove it" - this can, which is what the
+/// readback on Android 12/13 (no hardware-rate getter) needs to stay honest.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum OutputState {
+    /// Every check passed except one the device would not answer.
+    #[default]
+    Unknown,
+    /// Something in the path altered the signal, or the mixer is in the path.
+    Mixed,
+    /// Every condition held: exclusive MMAP at the source rate, a container that carries the
+    /// source, and the hardware clock agreeing with the stream.
+    BitPerfect,
+}
+
+/// What the output device *actually granted* when the engine opened the stream - the readback,
+/// not the request. Android AAudio is the one path that can report it (M0/M1 of
+/// docs/BITPERFECT_PLAN.md): sharing mode, performance mode, the rate the device really runs at,
+/// the container on the wire, and whether the MMAP path is in use. Desktop platforms do not fill
+/// this in; `None` there means "no readback exists", not "mixed".
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct OutputReality {
+    /// The rate the engine asked for.
+    pub requested_rate: Hertz,
+    /// The rate the device granted (AAudio can downgrade a request silently).
+    pub stream_rate: Hertz,
+    /// The hardware's own clock, when the API can report it (Android 34+). `None` on Android
+    /// 12/13 - and then the lamp must not claim more than "unknown".
+    pub hardware_rate: Option<Hertz>,
+    pub sharing: Sharing,
+    pub performance: Performance,
+    /// The PCM container the stream actually hands the device.
+    pub format: WireFormat,
+    pub channels: u16,
+    /// The device id the stream landed on.
+    pub device_id: i32,
+    /// Device period in frames (the burst size).
+    pub burst: u32,
+    /// Device buffer depth in frames.
+    pub capacity: u32,
+    /// Whether the MMAP path is in use, when the API can answer. M0 proved the symbol exists
+    /// earlier than the header's API gate suggests; `None` means the question has no answer.
+    pub mmap_used: Option<bool>,
+    /// The engine is actually playing through this exclusive path: every gate in
+    /// [`Self::grants_exclusive`] held and the clock gate passed.
+    pub accepted: bool,
+}
+
+impl OutputReality {
+    /// May the engine play through this readback as an exclusive path? Every gate must hold.
+    /// A `None` answer never rejects on its own - it only stops the lamp from going green (see
+    /// [`Self::verdict`]); the engine asks for what it can verify and accepts what it cannot.
+    pub fn grants_exclusive(&self, rate: Hertz, channels: u16, format: WireFormat) -> bool {
+        self.sharing == Sharing::Exclusive
+            && self.stream_rate == rate
+            && self.channels == channels
+            && self.format == format
+            && self.mmap_used != Some(false)
+    }
+
+    /// Does this container carry `bits` exactly at the stream level?
+    fn carries(&self, bits: BitDepth) -> bool {
+        match (self.format, bits) {
+            (WireFormat::Int16, BitDepth::S16) => true,
+            // f32 holds 16/20/24-bit integer PCM and f32 exactly at the stream level. Whether
+            // the wire below it (MMAP on some devices runs PCM16) keeps them is a question the
+            // readback cannot answer on Android < 34 - and there the lamp stops at Unknown.
+            (WireFormat::Float, BitDepth::S16 | BitDepth::S20 | BitDepth::S24 | BitDepth::F32) => {
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The lamp verdict for this readback: `(state, why)`. `why` is for the deck's tooltip and
+    /// the log; it is honest about what the device would not answer.
+    pub fn verdict(&self, channels: u16, bits: BitDepth) -> (OutputState, String) {
+        if !self.accepted {
+            return (
+                OutputState::Mixed,
+                "exclusive not granted; the mixer path is in use".into(),
+            );
+        }
+        if self.stream_rate != self.requested_rate {
+            return (
+                OutputState::Mixed,
+                format!(
+                    "the device changed the sample rate to {} Hz",
+                    self.stream_rate
+                ),
+            );
+        }
+        if !self.carries(bits) {
+            return (
+                OutputState::Mixed,
+                "the container converts the source".into(),
+            );
+        }
+        if self.channels != channels {
+            return (OutputState::Mixed, "the channel layout was adapted".into());
+        }
+        if let Some(hw) = self.hardware_rate {
+            if hw != self.stream_rate {
+                return (
+                    OutputState::Mixed,
+                    format!("hardware clock {} Hz disagrees with the stream", hw),
+                );
+            }
+        }
+        if self.mmap_used == Some(false) {
+            return (OutputState::Mixed, "the MMAP path is not in use".into());
+        }
+        match self.hardware_rate {
+            Some(_) => (
+                OutputState::BitPerfect,
+                "exclusive MMAP, source rate, hardware clock verified".into(),
+            ),
+            // Android 12/13 (M0): the stream is granted but the hardware getters do not exist.
+            // Claiming bit-perfect on an unreadable clock would be the lie this whole milestone
+            // exists to prevent.
+            None => (
+                OutputState::Unknown,
+                "hardware rate unreadable (API < 34); the clock cannot be verified".into(),
+            ),
+        }
+    }
 }
 
 /// Live metering values, one set per channel plus aggregate flags.
@@ -421,5 +586,131 @@ pub fn lin_to_db(lin: f32) -> f32 {
         FLOOR_DB
     } else {
         20.0 * lin.log10()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn granted(rate: Hertz, ch: u16) -> OutputReality {
+        OutputReality {
+            requested_rate: rate,
+            stream_rate: rate,
+            hardware_rate: None,
+            sharing: Sharing::Exclusive,
+            performance: Performance::LowLatency,
+            format: WireFormat::Int16,
+            channels: ch,
+            device_id: 3,
+            burst: 240,
+            capacity: 7680,
+            mmap_used: Some(true),
+            accepted: true,
+        }
+    }
+
+    #[test]
+    fn grants_exclusive_accepts_a_matching_readback() {
+        // The Galaxy A21s case (M0): EXCLUSIVE + LOW_LATENCY granted at 48 kHz, PCM16, MMAP on.
+        let r = granted(48_000, 2);
+        assert!(r.grants_exclusive(48_000, 2, WireFormat::Int16));
+    }
+
+    #[test]
+    fn grants_exclusive_rejects_a_shared_stream() {
+        let mut r = granted(48_000, 2);
+        r.sharing = Sharing::Shared;
+        assert!(!r.grants_exclusive(48_000, 2, WireFormat::Int16));
+    }
+
+    #[test]
+    fn grants_exclusive_rejects_a_downgraded_rate() {
+        // The Redmi case (M0): 192 kHz asked, 48 kHz granted. The engine must fall back, not
+        // play the file in slow motion.
+        let mut r = granted(48_000, 2);
+        r.stream_rate = 48_000;
+        assert!(!r.grants_exclusive(192_000, 2, WireFormat::Int16));
+    }
+
+    #[test]
+    fn grants_exclusive_rejects_a_converted_container() {
+        let mut r = granted(48_000, 2);
+        r.format = WireFormat::Float;
+        assert!(!r.grants_exclusive(48_000, 2, WireFormat::Int16));
+    }
+
+    #[test]
+    fn grants_exclusive_tolerates_an_unanswered_mmap_question() {
+        let mut r = granted(48_000, 2);
+        r.mmap_used = None;
+        assert!(r.grants_exclusive(48_000, 2, WireFormat::Int16));
+    }
+
+    #[test]
+    fn grants_exclusive_rejects_a_declined_mmap() {
+        let mut r = granted(48_000, 2);
+        r.mmap_used = Some(false);
+        assert!(!r.grants_exclusive(48_000, 2, WireFormat::Int16));
+    }
+
+    #[test]
+    fn verdict_lights_unknown_when_the_hardware_would_not_answer() {
+        // Android 12 (A21s): exclusive MMAP granted, but no hardware-rate getter exists.
+        // The lamp must not claim bit-perfect on an unreadable clock.
+        let r = granted(48_000, 2);
+        let (state, why) = r.verdict(2, BitDepth::S16);
+        assert_eq!(state, OutputState::Unknown);
+        assert!(why.contains("hardware"));
+    }
+
+    #[test]
+    fn verdict_lights_bit_perfect_only_with_a_verified_clock() {
+        let mut r = granted(48_000, 2);
+        r.hardware_rate = Some(48_000);
+        assert_eq!(r.verdict(2, BitDepth::S16).0, OutputState::BitPerfect);
+        r.hardware_rate = Some(44_100);
+        assert_eq!(r.verdict(2, BitDepth::S16).0, OutputState::Mixed);
+    }
+
+    #[test]
+    fn verdict_marks_the_mixer_path_when_exclusive_was_refused() {
+        let mut r = granted(48_000, 2);
+        r.accepted = false;
+        assert_eq!(r.verdict(2, BitDepth::S16).0, OutputState::Mixed);
+    }
+
+    #[test]
+    fn verdict_marks_a_converted_container() {
+        // A 24-bit source cannot ride an Int16 container.
+        let r = granted(48_000, 2);
+        assert_eq!(r.verdict(2, BitDepth::S24).0, OutputState::Mixed);
+        // ... but f32 carries it at the stream level; with no hardware answer the lamp is Unknown.
+        let mut r2 = granted(48_000, 2);
+        r2.format = WireFormat::Float;
+        assert_eq!(r2.verdict(2, BitDepth::S24).0, OutputState::Unknown);
+    }
+
+    #[test]
+    fn verdict_marks_adapted_channels() {
+        let mut r = granted(48_000, 2);
+        r.hardware_rate = Some(48_000);
+        assert_eq!(r.verdict(1, BitDepth::S16).0, OutputState::Mixed);
+    }
+
+    #[test]
+    fn snapshots_without_output_still_deserialize() {
+        // A DeckState snapshot written before M1 has no `output` field; a newer build reading
+        // it must not choke.
+        let mut d = DeckState::default();
+        d.output = Some(granted(48_000, 2));
+        let mut v = serde_json::to_value(&d).unwrap();
+        v.as_object_mut().unwrap().remove("output");
+        let back: DeckState = serde_json::from_value(v).unwrap();
+        assert!(back.output.is_none());
+        // And the new field round-trips.
+        let v2 = serde_json::to_value(&d).unwrap();
+        let back2: DeckState = serde_json::from_value(v2).unwrap();
+        assert_eq!(back2.output, d.output);
     }
 }

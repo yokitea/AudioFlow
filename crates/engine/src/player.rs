@@ -15,18 +15,34 @@ use crate::device::{carries_losslessly, is_supported_output_format, DeviceInfo, 
 use crate::error::{EngineError, Result};
 use crate::meter::{MeterBank, MeterCells};
 use crate::model::{
-    volume_db_clamped, DeckState, EngineConfig, Hertz, Meters, PipelineFacts, TrackInfo, Transport,
+    volume_db_clamped, DeckState, EngineConfig, Hertz, Meters, OutputReality, PipelineFacts,
+    TrackInfo, Transport,
 };
+#[cfg(target_os = "android")]
+use crate::model::{BitDepth, WireFormat};
 use crate::pipeline::{self, Cmd, FeedStatus, Feeder, AHEAD_MS, BLOCK_FRAMES};
 
+/// How long the exclusive stream is watched before the player commits to it: the clock gate
+/// measures frames pulled against wall time over this window, and a stream that runs slow -
+/// M0's "slow motion" case - shows up as a fraction of the requested rate here, never as a
+/// number near it.
+#[cfg(target_os = "android")]
+const EXCLUSIVE_CLOCK_GATE_MS: u64 = 300;
+
 /// One output stream the player drives: the shared cpal stream every platform builds, or - on
-/// Windows - the exclusive WASAPI stream the EXCL button asks for. The player only ever starts
-/// and stops a stream, so both shapes answer the same two questions.
+/// Windows - the exclusive WASAPI stream the EXCL button asks for, or - on Android - the direct
+/// AAudio stream the M1 probe proved the device grants. The player only ever starts and stops
+/// a stream, so all shapes answer the same two questions.
 pub(crate) enum Stream {
     Shared(cpal::Stream),
     /// Windows only: WASAPI exclusive mode. Holding one of these *is* holding exclusive access.
     #[cfg(windows)]
     Exclusive(crate::wasapi::ExclusiveStream),
+    /// Android only: AAudio holding EXCLUSIVE + LOW_LATENCY (MMAP). Same bargain as the
+    /// Windows variant - holding it *is* holding the device - but the grant was proven by
+    /// readback and a real-clock measurement before the player ever took it.
+    #[cfg(target_os = "android")]
+    AaudioExclusive(crate::aaudio::AaudioStream),
 }
 
 impl Stream {
@@ -35,6 +51,8 @@ impl Stream {
             Stream::Shared(s) => s.play().map_err(|e| e.to_string()),
             #[cfg(windows)]
             Stream::Exclusive(s) => s.play(),
+            #[cfg(target_os = "android")]
+            Stream::AaudioExclusive(s) => s.play(),
         }
     }
 
@@ -45,6 +63,8 @@ impl Stream {
             }
             #[cfg(windows)]
             Stream::Exclusive(s) => s.pause(),
+            #[cfg(target_os = "android")]
+            Stream::AaudioExclusive(s) => s.pause(),
         }
     }
 
@@ -88,6 +108,10 @@ pub struct Player {
     /// Compared against the feed rate on the deck, because when these disagree the pitch is wrong
     /// no matter how clean everything upstream is.
     device_clock: Hertz,
+    /// What the Android device actually granted for the current stream, once the exclusive path
+    /// has been verified: the readback the player committed to. `None` on every other platform,
+    /// and on Android when the device refused the exclusive path and the deck plays shared.
+    output_reality: Option<OutputReality>,
 }
 
 impl Default for Player {
@@ -127,6 +151,7 @@ impl Player {
             hog: None,
             exclusive_error: None,
             device_clock: 0,
+            output_reality: None,
         }
     }
 
@@ -208,6 +233,7 @@ impl Player {
                 self.hog = built.hog;
             }
             self.exclusive_error = built.exclusive_error;
+            self.output_reality = built.output_reality;
             if self.exclusive_error.is_some() {
                 // Stop asking on every load: the button is off, the error says why, and a
                 // retry is one click away.
@@ -224,7 +250,9 @@ impl Player {
             // resampler back in the path - the opposite of what EXCL was asked for.
             #[cfg(windows)]
             let exclusive_now = self.stream.as_ref().is_some_and(Stream::is_exclusive);
-            #[cfg(not(windows))]
+            #[cfg(all(not(windows), target_os = "android"))]
+            let exclusive_now = self.output_reality.as_ref().is_some_and(|r| r.accepted);
+            #[cfg(all(not(windows), not(target_os = "android")))]
             let exclusive_now = false;
             let actual = if exclusive_now {
                 None
@@ -314,10 +342,13 @@ impl Player {
             (None, None)
         };
         // On Windows the refusal comes from `wasapi::prepare` below, so this binding has to be
-        // writable; the other non-macOS platforms have no exclusive mode to refuse at all.
+        // writable; on Android the exclusive probe's refusal lands here too. Every other
+        // non-macOS platform has no exclusive mode to refuse at all.
         #[cfg(windows)]
         let mut exclusive_error: Option<String> = None;
-        #[cfg(all(not(target_os = "macos"), not(windows)))]
+        #[cfg(all(not(target_os = "macos"), not(windows), target_os = "android"))]
+        let mut exclusive_error: Option<String> = None;
+        #[cfg(all(not(target_os = "macos"), not(windows), not(target_os = "android")))]
         let exclusive_error: Option<String> = None;
         // Windows: ask the endpoint for exclusive mode while nothing of ours touches it yet.
         // Everything that can refuse - format, period, a device another process already holds -
@@ -341,6 +372,140 @@ impl Player {
         };
         #[cfg(not(windows))]
         let prepared: Option<()> = None;
+
+        // The readback the Android exclusive path committed to, or `None` everywhere else -
+        // including Android when the device refused the probe and the deck plays shared.
+        #[cfg(target_os = "android")]
+        let mut output_reality: Option<OutputReality> = None;
+        #[cfg(not(target_os = "android"))]
+        let output_reality: Option<OutputReality> = None;
+
+        // Android M1: the exclusive MMAP path, when the plan's probe granted it at the source
+        // rate. It gets its own ring and feeder, so a refusal costs nothing: the pipeline is
+        // torn down, the plan is re-planned pinned to the device's own clock, and the shared
+        // path below builds a fresh one - exactly the pipeline Android has always had. The
+        // grant is verified twice before commit: the readback at open, and the real clock over
+        // a short window (M0's "slow motion" case shows up as a fraction of the rate here).
+        #[cfg(target_os = "android")]
+        if plan.exclusive {
+            let wire = match plan.bits {
+                BitDepth::S16 => WireFormat::Int16,
+                _ => WireFormat::Float,
+            };
+            let cap_frames =
+                (plan.rate as u64 * AHEAD_MS / 1000 + BLOCK_FRAMES as u64 * 2) as usize;
+            let ring = pipeline::RingHandles::new(dch, cap_frames);
+            let pipeline::RingHandles {
+                tx: ring_tx,
+                rx: ring_rx,
+                capacity_samples,
+            } = ring;
+            let (tx, rx) = channel::<Cmd>();
+            let feeder = Feeder {
+                reel: reel.to_vec(),
+                status: status.clone(),
+                producer: ring_tx,
+                ring_capacity_samples: capacity_samples,
+                rx,
+                config: self.config,
+                device_rate: plan.rate,
+                device_channels: plan.channels,
+            };
+            let fs = status.clone();
+            let handle = std::thread::Builder::new()
+                .name("audioflow-feeder".into())
+                .spawn(move || pipeline::run(feeder))
+                .map_err(|e| EngineError::Stream(format!("feeder thread: {e}")))?;
+            let cells = Arc::new(MeterCells::new());
+            let mut bank = MeterBank::new(dch, plan.rate);
+            bank.cells = cells.clone();
+
+            let attempt = (|| -> std::result::Result<(Stream, OutputReality), String> {
+                let mut st = crate::aaudio::AaudioStream::open(
+                    plan.rate,
+                    plan.channels,
+                    wire,
+                    ring_rx,
+                    bank,
+                    fs.clone(),
+                )?;
+                st.start()?;
+                let hz = st.measured_hz(std::time::Duration::from_millis(EXCLUSIVE_CLOCK_GATE_MS));
+                let mut reality = st.reality();
+                if hz < 0.9 * plan.rate as f64 {
+                    return Err(format!(
+                        "slow motion: device pulled {hz:.0} Hz at a {} Hz stream",
+                        plan.rate
+                    ));
+                }
+                if !reality.grants_exclusive(plan.rate, plan.channels, wire) {
+                    return Err(format!("readback changed under us: {:?}", reality.sharing));
+                }
+                reality.accepted = true;
+                Ok((Stream::AaudioExclusive(st), reality))
+            })();
+            match attempt {
+                Ok((stream, reality)) => {
+                    output_reality = Some(reality);
+                    // The same facts as the shared path below: the exclusive plan is verified,
+                    // so the lamp judges it the same way - what reaches the DAC, not what was
+                    // asked for.
+                    {
+                        let mut f = status.facts.lock();
+                        f.source_rate = src_rate;
+                        f.device_rate = plan.rate;
+                        f.source_bits = reel[0].bit_depth;
+                        f.dsd = reel[0].is_dsd();
+                        f.channel_adapted = plan.channels != src_channels;
+                        f.gain_applied = self.config.trim_db.abs() > 1e-6;
+                        f.volume_applied = self.config.volume_db.abs() > 1e-6;
+                        f.resampled = plan.needs_resample;
+                        f.bit_perfect = !plan.needs_resample
+                            && !f.channel_adapted
+                            && !f.gain_applied
+                            && !f.volume_applied
+                            && carries_losslessly(plan, reel[0].bit_depth);
+                    }
+                    return Ok(PipelineParts {
+                        stream,
+                        feeder: handle,
+                        tx,
+                        status,
+                        cells,
+                        exclusive_error: None,
+                        output_reality,
+                    });
+                }
+                Err(why) => {
+                    log::warn!(
+                        "exclusive AAudio refused ({why}); replanning pinned and continuing shared"
+                    );
+                    exclusive_error = Some(why);
+                    status.set_transport(Transport::Stopped);
+                    let _ = tx.send(Cmd::Quit);
+                    // Bounded wait, same bargain as `shutdown`: the feeder is normally out
+                    // within milliseconds, and the ring it held is freed when it exits.
+                    let deadline =
+                        std::time::Instant::now() + std::time::Duration::from_millis(1500);
+                    while !handle.is_finished() && std::time::Instant::now() < deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if handle.is_finished() {
+                        let _ = handle.join();
+                    }
+                    // Pin to the clock the device actually runs, never to what it advertises -
+                    // the same correction `load_reel` makes on every platform.
+                    let clock = self.devices.current_rate(&plan.device_id).unwrap_or(48_000);
+                    *plan = self.devices.plan_pinned(
+                        &plan.device_id,
+                        clock,
+                        src_rate,
+                        src_channels,
+                        plan.bits,
+                    )?;
+                }
+            }
+        }
 
         // The ring has to hold the whole read-ahead, not just one device buffer. Hand-over and
         // file IO live on the same feeder thread: a 600 ms read stops hand-over for 600 ms, and a
@@ -459,6 +624,7 @@ impl Player {
             #[cfg(target_os = "macos")]
             hog,
             exclusive_error,
+            output_reality,
         })
     }
 
@@ -831,7 +997,9 @@ impl Player {
         let exclusive = self.hog.is_some();
         #[cfg(windows)]
         let exclusive = self.stream.as_ref().is_some_and(Stream::is_exclusive);
-        #[cfg(all(not(target_os = "macos"), not(windows)))]
+        #[cfg(target_os = "android")]
+        let exclusive = self.output_reality.as_ref().is_some_and(|r| r.accepted);
+        #[cfg(all(not(target_os = "macos"), not(windows), not(target_os = "android")))]
         let exclusive = false;
         let Some(st) = self.status.as_ref() else {
             return DeckState {
@@ -841,6 +1009,7 @@ impl Player {
                 device_clock_hz: self.device_clock,
                 exclusive,
                 exclusive_error: self.exclusive_error.clone(),
+                output: self.output_reality.clone(),
                 ..Default::default()
             };
         };
@@ -881,6 +1050,7 @@ impl Player {
             device_clock_hz: self.device_clock,
             exclusive,
             exclusive_error: self.exclusive_error.clone(),
+            output: self.output_reality.clone(),
             ring_fill_frames: st.ring_fill_frames.load(Ordering::Relaxed),
             cb_late: st.cb_late.load(Ordering::Relaxed),
             cb_late_max_us: st.cb_late_max_us.load(Ordering::Relaxed),
@@ -982,6 +1152,9 @@ impl Player {
         // feeder holds the producers.
         self.stream = None;
         self.stream_running = false;
+        // The granted-path readback belongs to the stream that just went away; a new load
+        // asks the device again.
+        self.output_reality = None;
         // Exclusive access goes back after the AudioUnit is gone, never before: another process
         // must not start using the device while our stream is still open.
         #[cfg(target_os = "macos")]
@@ -1031,6 +1204,9 @@ struct PipelineParts {
     hog: Option<crate::coreaudio::Hog>,
     /// Why exclusive access was refused when it was requested. The stream was built shared.
     exclusive_error: Option<String>,
+    /// The readback the Android exclusive stream committed to. `None` everywhere else, and on
+    /// Android when the deck plays through the shared cpal stream.
+    output_reality: Option<OutputReality>,
 }
 
 /// Build the cpal output stream. The callback owns the ring consumers and the meter bank, so the

@@ -63,6 +63,10 @@ pub struct Plan {
     pub source_rate: Hertz,
     pub needs_resample: bool,
     pub bits: BitDepth,
+    /// Android only: the device granted an exclusive MMAP stream at exactly this rate, so the
+    /// player may take the direct AAudio path instead of cpal's shared mixer. Always `false`
+    /// everywhere else - the exclusive path is an upgrade, never a requirement.
+    pub exclusive: bool,
 }
 
 impl fmt::Display for Plan {
@@ -410,6 +414,29 @@ impl Devices {
             .unwrap_or_else(|_| "output".into());
         let id = device.id().map(|i| i.to_string()).unwrap_or_default();
 
+        // M1: the exclusive MMAP path, when this device grants it. The probe asks AAudio for
+        // EXCLUSIVE + LOW_LATENCY at the source rate and reads back what was actually granted;
+        // only a readback that passes every gate becomes an exclusive plan. Any refusal - or
+        // any device that cannot grant it (most cannot; see docs/BITPERFECT_ANDROID.md) - falls
+        // through to the scored path below, unchanged.
+        #[cfg(target_os = "android")]
+        {
+            let wire = match bits {
+                BitDepth::S16 => crate::model::WireFormat::Int16,
+                _ => crate::model::WireFormat::Float,
+            };
+            let probe = crate::aaudio::probe(source_rate, source_channels, wire);
+            if probe.grants_exclusive(source_rate, source_channels, wire) {
+                return Ok(exclusive_plan(
+                    id,
+                    desc_name,
+                    source_rate,
+                    source_channels,
+                    bits,
+                ));
+            }
+        }
+
         let cfgs: Vec<SupportedStreamConfigRange> = device
             .supported_output_configs()
             .map_err(|e| EngineError::Device(format!("configs: {e}")))?
@@ -584,6 +611,42 @@ impl Devices {
     }
 }
 
+/// A plan for the exclusive AAudio path: the source rate, carried natively, no resampler. The
+/// cpal `config` here is a formality - the exclusive stream is built by [`crate::aaudio`], not
+/// by cpal - but it must describe the same reality for anything that reads the plan.
+#[cfg(target_os = "android")]
+fn exclusive_plan(
+    device_id: String,
+    device_name: String,
+    rate: Hertz,
+    channels: u16,
+    bits: BitDepth,
+) -> Plan {
+    // M0's finding: on the devices that grant MMAP, a FLOAT stream is still processed as
+    // PCM16 inside the MMAP path, so an S16 source must be carried natively as Int16 to stay
+    // bit-identical. Anything wider rides F32, which carries 16/20/24-bit integers exactly.
+    let sample_format = match bits {
+        BitDepth::S16 => SampleFormat::I16,
+        _ => SampleFormat::F32,
+    };
+    Plan {
+        device_id,
+        device_name,
+        config: StreamConfig {
+            channels: channels.max(1),
+            sample_rate: rate,
+            buffer_size: cpal::BufferSize::Fixed(DEVICE_PERIOD_FRAMES),
+        },
+        sample_format,
+        rate,
+        channels: channels.max(1),
+        source_rate: rate,
+        needs_resample: false,
+        bits,
+        exclusive: true,
+    }
+}
+
 /// Assemble a plan from the configuration that won. Lives in one place so a pinned plan and a
 /// scored plan cannot drift apart.
 fn make_plan(
@@ -615,6 +678,7 @@ fn make_plan(
         source_rate,
         needs_resample: rate != source_rate,
         bits,
+        exclusive: false,
     }
 }
 
@@ -733,6 +797,7 @@ mod tests {
             source_rate: 48_000,
             needs_resample: false,
             bits: BitDepth::S24,
+            exclusive: false,
         };
         assert!(carries_losslessly(&plan, BitDepth::S24));
         assert!(carries_losslessly(&plan, BitDepth::S16));

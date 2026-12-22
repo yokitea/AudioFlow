@@ -308,6 +308,7 @@ version = "0.1.3"
 dependencies = [
  "cpal",
  "env_logger",
+ "libc",
  "lofty",
  "log",
  "md5",
@@ -316,6 +317,7 @@ dependencies = [
  "parking_lot",
  "rtrb",
  "serde",
+ "serde_json",
  "symphonia",
  "thiserror 2.0.21",
  "windows",

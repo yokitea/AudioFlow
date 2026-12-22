@@ -39,6 +39,12 @@ windows = { version = "0.62", features = [
     "Win32_System_Threading",
 ] }
 
+# Android's AAudio backend talks to libaaudio.so directly (FFI): cpal's Android path never
+# asks for a sharing mode, so it cannot hold the exclusive MMAP path the M0 probe proved some
+# devices grant (docs/BITPERFECT_PLAN.md). dlsym covers the symbols newer than the minSdk.
+[target.'cfg(target_os = "android")'.dependencies]
+libc = "0.2"
+
 [features]
 default = ["output"]
 output = ["dep:cpal"]
@@ -46,3 +52,4 @@ output = ["dep:cpal"]
 [dev-dependencies]
 md5 = "0.7"
 env_logger = "0.11"
+serde_json = { workspace = true }

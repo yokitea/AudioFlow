@@ -24,6 +24,8 @@
 //!   no resample, no trim, no gain reduction, no channel fold, and a container width that carries
 //!   the source exactly.
 
+#[cfg(all(feature = "output", target_os = "android"))]
+mod aaudio;
 #[cfg(all(feature = "output", target_os = "macos"))]
 mod coreaudio;
 pub mod decoder;

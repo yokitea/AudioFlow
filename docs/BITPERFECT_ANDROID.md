@@ -219,7 +219,7 @@ Detail 12S Ultra:
 - `usb_audio_policy_configuration.xml`: `usb_device output` tanpa flag dan tanpa samplingRates (dinamis mengikuti DAC); tidak ada `bit_perfect` di seluruh config audio vendor (grep kosong).
 - Implikasi: source 48 kHz **berpotensi** bit-perfect bila exclusive MMAP benar-benar terbuka di device ini; source rate lain tetap lewat SRC. `AudioMixerAttributes` BIT_PERFECT kemungkinan besar tidak didukung tanpa flag HAL, tetapi kepastiannya menunggu USB DAC untuk `getSupportedMixerAttributes`.
 
-Samsung S21 belum diukur.
+Samsung Galaxy A21s belum diukur.
 
 # Hasil probe AAudio (M0) — Xiaomi 12S Ultra (`thor`), 22 Des 2026
 
@@ -351,6 +351,6 @@ EXCLUSIVE ditolak → SHARED; isMMapUsed=false; hw rate tidak diketahui via API 
 | --- | --- | --- | --- |
 | Xiaomi 12S Ultra (`thor`) | 35 | ✅ 22 Des 2026 | NO-GO exclusive MMAP; hw 48k I24 |
 | Redmi 13C (`gale`) | 33 | ✅ 22 Des 2026 | NO-GO exclusive MMAP; hw getter UNAVAILABLE |
-| Samsung S21 | ? | ⏳ belum terhubung | menunggu |
+| Samsung Galaxy A21s | ? | ⏳ belum terhubung | menunggu |
 
-Samsung S21 belum diukur.
+Samsung Galaxy A21s belum diukur.

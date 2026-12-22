@@ -14,7 +14,7 @@ masuk hanya setelah jalur PCM bit-perfect terbukti dengan DAC fisik.
 ## Scope
 
 - In:
-  - Probe AAudio readback dan pengukuran clock di Redmi 13C, 12S Ultra, S21.
+  - Probe AAudio readback dan pengukuran clock di Redmi 13C, 12S Ultra, Samsung Galaxy A21s.
   - Backend AAudio kecil di engine (FFI langsung, bukan cpal) untuk Android.
   - Readback: sharing mode, performance mode, stream rate, hardware rate, format/channel,
     MMapUsed, device id -> tampil jujur di UI (BIT PERFECT / MIXED / UNKNOWN + alasan).
@@ -54,7 +54,7 @@ Total: sekitar 12-20 hari kerja, tergantung ketersediaan DAC USB.
 - [ ] Mainkan nada 4 detik dan ukur clock callback vs waktu dinding untuk mendeteksi "slow
       motion" (kasus FLAC 192k di Redmi).
 - [ ] Tambah helper `dlsym` di spike dengan fallback `UNAVAILABLE` supaya aman di minSdk 31.
-- [ ] Jalankan di Redmi 13C (SDK 33), 12S Ultra (SDK 35), dan Samsung S21 (catat SDK-nya).
+- [ ] Jalankan di Redmi 13C (SDK 33), 12S Ultra (SDK 35), dan Samsung Galaxy A21s (catat SDK-nya).
 - [ ] Tulis tabel hasil ke `docs/BITPERFECT_ANDROID.md` (bagian "Hasil probe perangkat").
 - [ ] Tentukan keputusan: apakah EXCLUSIVE MMAP layak dikejar untuk M1 di tiap device.
 - [ ] **DoD M0:** tabel hasil lengkap di dokumen + keputusan go/no-go tertulis.
@@ -109,7 +109,7 @@ Total: sekitar 12-20 hari kerja, tergantung ketersediaan DAC USB.
       command Tauri untuk query/set/clear.
 - [ ] UI: tampilkan device USB di selector, aktifkan opsi bit-perfect hanya bila
       `getSupportedMixerAttributes` non-kosong dan BIT_PERFECT didukung; sertakan tombol matikan.
-- [ ] Uji di device Android 14+ (12S Ultra dan/atau S21) + USB DAC:
+- [ ] Uji di device Android 14+ (12S Ultra dan/atau Galaxy A21s) + USB DAC:
       PCM 44.1/48/96/176.4/192/352.8, cek tidak ada SRC/volume scaling/mixing (readback + clock).
 - [ ] Catat angka dan batasan per DAC di `docs/HANDOFF.md`.
 - [ ] **DoD M3:** BIT PERFECT hijau hanya pada kombinasi USB DAC + HAL yang mendukung, dengan bukti
@@ -157,6 +157,6 @@ Total: sekitar 12-20 hari kerja, tergantung ketersediaan DAC USB.
 
 ## Open Questions
 
-- Apakah AAudio EXCLUSIVE di 12S Ultra/S21 benar-benar membuka MMAP (M0 menjawab)?
+- Apakah AAudio EXCLUSIVE di 12S Ultra/Galaxy A21s benar-benar membuka MMAP (M0 menjawab)?
 - Apakah HAL USB Xiaomi/Samsung mendukung `AUDIO_OUTPUT_FLAG_BIT_PERFECT` (butuh USB DAC)?
 - Kapan USB DAC tersedia untuk pengujian M3/M4?

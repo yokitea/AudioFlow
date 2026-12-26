@@ -405,6 +405,59 @@ PCM16) dan backend AAudio exclusive + readback sudah mendarat di engine
 dan sisa milestone (M2 UI truth states, M3 USB DAC, M4 DoP, M5 rilis 0.3.0) ada di
 `docs/BITPERFECT_ANDROID.md` dan `docs/BITPERFECT_PLAN.md`.
 
+**Update 27 Des 2026 (v0.2.0, Library Database + titlebar custom):** library katalog SQLite mendarat
+(desktop only) plus titlebar gelap custom di kedua jendela. Rilisku sendiri belum dibuat/tag -
+kode sudah di-commit, CI belum jalan untuk versi ini.
+
+- **Library = katalog, bukan player.** `crates/app/src/library_index.rs` (baru): SQLite bundled via
+  `rusqlite` di `app_config_dir()/library.db`, WAL, `user_version=1`, tabel `roots`/`albums`/
+  `tracks`. Metadata dari `lofty` (header saja, tanpa decode penuh); tag DSD dibaca dari blok ID3v2
+  custom di **akhir** stream `.dsf`. Folder ber-CUE = satu album; folder berisi audio langsung =
+  satu album (tanpa rekursi ke folder artwork); parent tanpa audio rekursi ke subfolder disc.
+  Grouping: lossless/PCM per sample rate + bit depth, MP3 per rate + kbps, DSD per DSD64/128/256;
+  track yang beda properti (termasuk VBR kbps beda) jadi `Mixed`. 6 unit test hijau.
+- **Diuji ke musik nyata:** `/run/media/scanflow/GUDANG/MUSIC` 93.517 file / 1,9 TiB terindeks
+  3.924 album / 39.720 track. Warning CUE "referenced by file: No such file" dari folder cue+image
+  itu benign (file tidak ada di disk, cue diabaikan).
+- **Rescan inkremental + watcher.** Fingerpring folder dari mtime dir/file; hanya album berubah yang
+  dibaca ulang (UI memisahkan *Checking folders…* vs *Indexing N changed albums…*). Watcher
+  recursive `notify`. Root hilang/unplugged → status `unavailable`, album tetap tersimpan.
+- **UI library** (`ui/library.html` + `library.js` + `library.css`, jendela Tauri label `library`):
+  artist/search di kiri, grup format + grid cover di kanan, cover lazy (queue 4 + IntersectionObserver),
+  badge `ON SHELF`. Klik cover = pickup album ke shelf yang ada, bukan playback.
+- **Shelf ownership pindah ke Rust.** `save_prefs` melestarikan `shelf` + `library_enabled` yang
+  tersimpan; `set_shelf`/`pickup_album` tulis di bawah `prefs_lock`. `pickup_album` cek duplicate
+  + cap **15** di Rust, persist shelf, emit `audioflow://shelf` dengan `origin: "library"`; deck
+  refresh lewat `scan_shelf` **tanpa** `load_reel` - playback tidak ganggu.
+- `library_enabled` (`#[serde(default)]`, default false): off = worker stop+join, window hidden,
+  DB + roots tetap; `library_open` mengaktifkan lagi + restart scanner tanpa baca ulang yang sama.
+  Close window library = **hide** (`CloseRequested` + `api.prevent_close()`), bukan quit.
+- **Titlebar custom (Linux/semua OS).** Menu native macOS-only (`#[cfg(target_os = "macos")]` di
+  `app_builder()`) - ini menghapus strip putih GTK di Linux. Kedua jendela undecorated, titlebar
+  gelap sendiri + edge grip resize. Drag digerakkan dari JS `win.startDragging()` (`-webkit-app-region:
+  drag` no-op di WebKitGTK), drag di-delay 260 ms supaya dblclick tidak tertelan jadi drag.
+  **Bug double-toggle:** versi lama memanggil `toggleMaximize` dua kali per gestur (mousedown
+  `detail>=2` DAN fallback `dblclick`); update state async toggle pertama sampai sebelum toggle
+  kedua jalan, jadi restore dari maximized langsung re-maximize. Fix = **satu sumber toggle**: hanya
+  handler `dblclick` yang toggle; `mousedown detail>=2` cuma membatalkan timer drag. Diterapkan di
+  `ui/deck.js` + `ui/library.js`.
+- **Wiring titlebar:** bundle Tauri global expose `getCurrentWindow` (bukan `getCurrent`); semua
+  handler dibungkus safe-runner `run()` yang `console.warn` kalau reject. ACL: `core:default`
+  TIDAK mencakup window setter - `core:window:allow-{close,minimize,toggle-maximize,start-dragging,
+  start-resize-dragging}` ditambahkan eksplisit ke `crates/app/capabilities/default.json`.
+- **Verifikasi empiris (XTEST via ctypes libX11+libXtst, Openbox/LXQt):** drag menggeser jendela
+  (84 px); dblclick maximize → dblclick restore geometri persis (774,374 1180×820) di jendela main;
+  tombol □ toggle dua arah, − minimize; di jendela library dblclick maximize→restore, □ toggle,
+  − minimize, ✕ hide (app + main window tetap hidup), dan tombol LIBRARY membuka lagi. Harness di
+  `/tmp/opencode/` (verify.py, libtest.py, btntest.py, closest.py, dragtest.py, openlib.py).
+  Catatan harness: body deck punya padding 16px (titlebar center Y+31, tombol max W-68/min W-100),
+  body library tanpa padding (titlebar center Y+15, tombol max W-52/min W-84/close W-20); koordinat
+  harus direkomputasi tiap iterasi karena jendela pindah setelah maximize; `xev` di toplevel bukan
+  indikator andal (event masuk child window); `map_state` di `XGetWindowAttributes` selalu 0 di
+  server ini - pakai `xwininfo`.
+- Versi di-bump 0.2.0 (workspace, app, tauri.conf.json, Android). Engine, `PipelineFacts`, dan lampu
+  BIT PERFECT tidak disentuh. Scope commit: app crate + UI saja.
+
 ## Konsep AF
 
 AudioFlow bukan jukebox, bukan playlist manager, dan bukan pengganti WinAmp/iTunes/Audirvana/Fidelia.

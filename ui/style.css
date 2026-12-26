@@ -26,6 +26,8 @@ html, body {
 }
 
 body {
+  display: flex;
+  flex-direction: column;
   background:
     radial-gradient(1200px 700px at 30% -10%, #201d1a 0%, #0b0a09 60%, #060505 100%);
   /* Notches and gesture bars sit on top of a webview; keep the deck out from under them. */
@@ -40,7 +42,8 @@ body {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 372px;
   gap: 16px;
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
   max-width: 1440px;
   margin: 0 auto;
   position: relative;
@@ -1297,3 +1300,58 @@ input[type="range"]::-moz-range-thumb {
   .list li.playing:hover { color: #ffd68a; }
   .rm:hover { color: #8d8173; background: transparent; border-color: transparent; }
 }
+
+/* Global dark scrollbars: every scrollable surface (side panel, settings, lists) gets the same
+   walnut/brass treatment instead of WebKitGTK's white native strip. The .list rule above stays
+   as the explicit per-surface definition. */
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-track { background: #100e0d; }
+*::-webkit-scrollbar-thumb { background: #3a342e; border-radius: 5px; }
+*::-webkit-scrollbar-thumb:hover { background: #4a4238; }
+*::-webkit-scrollbar-corner { background: #100e0d; }
+
+
+/* Custom titlebar: the windows run undecorated (the WM titlebar is a light system theme that
+   clashes with the deck), so the app draws its own dark strip. Drag anywhere on it to move the
+   window; the buttons stand in for minimize/maximize/close. */
+.titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 6px 0 12px;
+  background: linear-gradient(180deg, #241f1c, #16130f);
+  border-bottom: 1px solid #0a0908;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.tb-title {
+  font: 600 10px ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.22em;
+  color: #8c8073;
+}
+.tbbtns { display: flex; gap: 4px; -webkit-app-region: no-drag; }
+.tbbtn {
+  width: 28px;
+  height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #8c8073;
+  cursor: pointer;
+  font: 12px/1 system-ui, sans-serif;
+  padding: 0;
+}
+.tbbtn:hover { background: rgba(255, 255, 255, 0.08); color: #ffe1ab; }
+.tbbtn.close:hover { background: #7e3b32; color: #ffd9d0; }
+
+/* Invisible resize grips on the window edges: undecorated windows lose the WM's resize
+   handles, so these hand the drag back to the window manager. */
+.edge { position: fixed; z-index: 60; }
+.edge.n, .edge.s { left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.edge.n { top: 0; }
+.edge.s { bottom: 0; }
+.edge.w, .edge.e { top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.edge.w { left: 0; }
+.edge.e { right: 0; }

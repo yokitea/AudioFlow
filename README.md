@@ -4,7 +4,9 @@
 
 AudioFlow is a desktop music player for people who listen to albums, not playlists. Line up a few
 records on the shelf, drop one on the deck, and it plays from the first track to the last -
-gapless, with no queue to build and no library to index.
+gapless, with no queue to build. An optional library can index a huge collection into a
+catalogue you pick from, but the deck still plays one album at a time - the library never steers
+playback on its own.
 
 It plays lossless files without colouring them: no EQ, no loudness normalisation, no hidden mixer.
 The output runs at the file's own sample rate whenever the hardware allows it, and a true-peak
@@ -41,8 +43,11 @@ SHARED instead, because exact samples through a mixer are not the same promise.
   lie.
 - **A real deck, not a form.** Spinning reels, a tape counter, chunky keys, cover art on the sleeve.
   It stays a two-column deck down to 1024×600 and gives up meter size last.
-- **No library to babysit.** No database, no background indexer, no tag cleanup. A folder is an
-  album; ten folders is a shelf. Settings are remembered in one small JSON file.
+- **A library only if you ask for one.** Off by default: a folder is an album; ten folders is a
+  shelf. Turn the library on and AudioFlow indexes big collections into a private SQLite catalogue
+  - artists, formats, cover art - and lets you pick albums onto the shelf by clicking a cover. It
+  is a catalogue, not a player: picking never starts playback and never reorders the shelf.
+  Settings are remembered in one small JSON file.
 - **Media keys and exclusive output, where the platform has them.** Keyboard / Now Playing widget
   controls on Linux (MPRIS) and macOS (MPRemoteCommandCenter), and EXCL for direct hardware access
   (ALSA `hw:` on Linux, CoreAudio hog mode on macOS, WASAPI exclusive mode on Windows) - that
@@ -61,6 +66,17 @@ SHARED instead, because exact samples through a mixer are not the same promise.
 4. At the end, **END OF REEL** offers **Replay** or **Clear shelf**, so the next record has room.
 
 Trim, guard, ring depth, volume, output device and the shelf are all remembered between launches.
+
+## Library (optional)
+
+Press **LIBRARY** on the deck to open the library window, add one or more music folders as roots,
+and AudioFlow indexes them in the background - tens of thousands of files are fine (it was built
+and verified against a 1.9 TiB, 93,517-file collection). Albums are grouped per artist and per
+format: lossless by sample rate and bit depth, MP3 by rate and kbps (a VBR album whose tracks
+disagree becomes *Mixed*), DSD by DSD64/128/256. Click a cover to put that album on the shelf;
+playback stays exactly as manual as before. Closing the library window hides it - the deck keeps
+playing - and the switch, roots and index survive restarts. Full details in
+[docs/LIBRARY.md](docs/LIBRARY.md).
 
 ## Formats
 

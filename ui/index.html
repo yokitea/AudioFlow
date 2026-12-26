@@ -7,6 +7,18 @@
 <link rel="stylesheet" href="style.css" />
 </head>
 <body>
+<div class="titlebar">
+  <span class="tb-title">AudioFlow</span>
+  <span class="tbbtns">
+    <button class="tbbtn" data-win="min" title="minimize" aria-label="minimize">&#8211;</button>
+    <button class="tbbtn" data-win="max" title="maximize" aria-label="maximize">&#9633;</button>
+    <button class="tbbtn close" data-win="close" title="close" aria-label="close">&#10005;</button>
+  </span>
+</div>
+<div class="edge n" data-edge="North"></div>
+<div class="edge s" data-edge="South"></div>
+<div class="edge w" data-edge="West"></div>
+<div class="edge e" data-edge="East"></div>
 <main class="rack" id="rack">
 
   <!-- ---------------------------------------------------------------- -->
@@ -228,6 +240,7 @@
   <aside class="side tab-shelf" id="side">
     <div class="sidehead">
       <button class="btn shelfclose" id="btnShelfClose" title="back to the deck">BACK</button>
+      <button class="btn" id="btnLibrary" title="open the library catalogue">LIBRARY</button>
       <button class="btn" id="btnOpen">Add albums…</button>
       <button class="btn" id="btnClear" title="take every album off the shelf">Clear</button>
       <span class="scaninfo" id="scanInfo">no shelf yet</span>

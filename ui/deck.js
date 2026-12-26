@@ -37,7 +37,7 @@
     rack: $('rack'), btnShelf: $('btnShelf'), btnShelfClose: $('btnShelfClose'),
     albumList: $('albumList'), trackList: $('trackList'), contFlag: $('contFlag'),
     coverTitle: $('coverTitle'), coverArtist: $('coverArtist'), coverArt: $('coverArt'),
-    scanInfo: $('scanInfo'), btnOpen: $('btnOpen'),
+    scanInfo: $('scanInfo'), btnOpen: $('btnOpen'), btnLibrary: $('btnLibrary'),
     btnClear: $('btnClear'), reelEnd: $('reelEnd'), reelEndName: $('reelEndName'),
     btnReplay: $('btnReplay'), btnEndClear: $('btnEndClear'), dropzone: $('dropzone'),
     side: $('side'), drawerTabs: $('drawerTabs'), touchHint: $('touchHint'),
@@ -771,11 +771,12 @@
   var prefsLoaded = false;
   function savePrefs() {
     if (DEMO || !HAS_BRIDGE || !prefsLoaded) return;
+    // The shelf and library switch are Rust-owned now; save_prefs only writes config/device and
+    // preserves whatever shelf the library window may have changed in the meantime.
     call('save_prefs', {
       prefs: {
         config: cfgFromForm(),
-        device_id: state.currentDevice,
-        shelf: state.shelf || []
+        device_id: state.currentDevice
       }
     }).catch(function () { /* non-fatal: the deck still works, it just forgets */ });
   }
@@ -1107,6 +1108,12 @@
     });
   });
 
+  els.btnLibrary.addEventListener('click', function () {
+    if (DEMO) { toast('library window runs in the desktop app'); return; }
+    if (state.platform === 'android') { toast('library is not available on Android yet', true); return; }
+    call('library_open').catch(function (e) { toast(String(e), true); });
+  });
+
   els.btnOpen.addEventListener('click', function () {
     if (DEMO) { demoLibrary(); return; }
     // The picker is a Rust command: see pick_album_folders for why not the JS guest binding.
@@ -1114,7 +1121,14 @@
       .then(function (add) {
         if (!add || !add.length) return;
         var next = state.shelf.slice();
-        add.forEach(function (p) { if (next.indexOf(p) < 0) next.push(p); });
+        var skipped = 0;
+        add.forEach(function (p) {
+          if (next.indexOf(p) >= 0) return;
+          if (next.length >= 15) { skipped += 1; return; }
+          next.push(p);
+        });
+        if (skipped) toast('shelf is full (15) — ' + skipped + ' folder' + (skipped === 1 ? '' : 's') + ' not added', true);
+        if (next.length === state.shelf.length) return;
         return setShelf(next);
       })
       .catch(function (e) { toast(String(e), true); });
@@ -1128,10 +1142,37 @@
     infoHome = dirs.length ? dirs.length + ' folder' + (dirs.length > 1 ? 's' : '') + ' on the shelf' : 'no shelf yet';
     els.scanInfo.textContent = dirs.length ? 'reading ' + dirs.length + ' folder(s) …' : 'clearing the deck …';
     els.btnClear.hidden = dirs.length === 0;
-    savePrefs();
-    return call('scan_shelf', { roots: dirs })
-      .then(function () { els.scanInfo.textContent = infoHome; })
-      .catch(function (e) { toast(String(e), true); });
+    if (DEMO || !HAS_BRIDGE) return Promise.resolve();
+    var persist = prefsLoaded
+      ? call('set_shelf', { shelf: dirs, origin: 'main' }).then(function (clean) {
+          if (Array.isArray(clean)) state.shelf = clean;
+        })
+      : Promise.resolve();
+    return persist.then(function () {
+      return call('scan_shelf', { roots: state.shelf });
+    }).then(function () {
+      els.scanInfo.textContent = infoHome;
+    }).catch(function (e) {
+      toast(String(e), true);
+    });
+  }
+
+  // A pickup made in the library window (or another window) changes the canonical shelf in Rust.
+  // Re-scan the shelf quietly: `scan_shelf` updates the engine's reel list without loading a reel,
+  // so whatever is playing keeps playing. Coalesce bursts of clicks into one scan.
+  var externalShelfTimer = 0;
+  function refreshShelfFromRust(shelf) {
+    state.shelf = shelf;
+    infoHome = shelf.length ? shelf.length + ' folder' + (shelf.length > 1 ? 's' : '') + ' on the shelf' : 'no shelf yet';
+    els.scanInfo.textContent = shelf.length ? 'reading ' + shelf.length + ' folder(s) …' : 'clearing the deck …';
+    els.btnClear.hidden = shelf.length === 0;
+    clearTimeout(externalShelfTimer);
+    externalShelfTimer = setTimeout(function () {
+      if (DEMO || !HAS_BRIDGE) return;
+      call('scan_shelf', { roots: state.shelf })
+        .then(function () { els.scanInfo.textContent = infoHome; })
+        .catch(function (e) { toast(String(e), true); });
+    }, 140);
   }
 
   function removeFromShelf(i) {
@@ -1210,12 +1251,18 @@
         if (!dirs || !dirs.length) { toast('that drop had no folder in it', true); return; }
         var next = state.shelf.slice();
         var fresh = 0;
+        var skipped = 0;
         dirs.forEach(function (d) {
-          if (next.indexOf(d) < 0) { next.push(d); fresh += 1; }
+          if (next.indexOf(d) >= 0) return;
+          if (next.length >= 15) { skipped += 1; return; }
+          next.push(d);
+          fresh += 1;
         });
         // open what was just dropped, once the scan gets to it
         state.wantDir = dirs[0];
-        if (!fresh) toast('already on the shelf');
+        if (!fresh && !skipped) toast('already on the shelf');
+        if (skipped) toast('shelf is full (15) — ' + skipped + ' folder' + (skipped === 1 ? '' : 's') + ' not added', true);
+        if (!fresh) return;
         return setShelf(next).then(function () {
           if (fresh) toast(fresh + ' album folder' + (fresh === 1 ? '' : 's') + ' added');
         });
@@ -1293,6 +1340,14 @@
         renderTracks();
       }
       els.btnClear.hidden = state.shelf.length === 0;
+    });
+
+    T.event.listen('audioflow://shelf', function (ev) {
+      var p = ev.payload || {};
+      if (!Array.isArray(p.shelf)) return;
+      if (p.origin === 'main') return;
+      if (DEMO || !HAS_BRIDGE || !prefsLoaded) { state.shelf = p.shelf; return; }
+      refreshShelfFromRust(p.shelf);
     });
 
     T.event.listen('audioflow://scan', function (ev) {
@@ -1464,7 +1519,9 @@
           applyConfig();
         }
         prefsLoaded = true;
-        var shelf = (pr && pr.shelf) || [];
+        var rawShelf = (pr && pr.shelf) || [];
+        var shelf = rawShelf.slice(0, 15);
+        if (rawShelf.length > 15) toast('shelf capped at 15 albums', false);
         if (shelf.length) {
           return setShelf(shelf);
         }
@@ -1480,6 +1537,7 @@
         // Exclusive access is ALSA hw: / CoreAudio hog mode / WASAPI exclusive mode.
         // Android has no equivalent through AAudio, so the button would be a lie there.
         if (state.platform === 'android') {
+          els.btnLibrary.hidden = true;
           els.btnExcl.hidden = true;
           // One output device and no exclusive mode: a one-item dropdown is just wasted space.
           els.deviceSel.hidden = true;
@@ -1503,4 +1561,92 @@
   } else {
     boot();
   }
+})();
+
+
+// Custom titlebar: the windows run undecorated, so these buttons stand in for the WM's
+// minimize/maximize/close and the invisible edge grips hand resize drags to the window manager.
+// NOTE: WebKitGTK ignores -webkit-app-region, so the drag itself is driven from JS
+// (win.startDragging on mousedown) — that path works on every platform; the CSS region is
+// kept as a no-op hint for browsers that do understand it.
+(function () {
+  var T = window.__TAURI__;
+  if (!T || !T.window) return;
+  var getWin = T.window.getCurrentWindow || T.window.getCurrent;
+  if (typeof getWin !== 'function') return;
+  var win = getWin();
+  if (!win) return;
+  // Window-control calls are ACL-gated (core:window:allow-*); surface denials instead of
+  // swallowing them, so a missing permission shows up in the console rather than as a dead button.
+  function run(fn) {
+    try {
+      var p = fn();
+      if (p && typeof p.catch === 'function') p.catch(function (e) { console.warn('titlebar:', e); });
+    } catch (e) { console.warn('titlebar:', e); }
+  }
+  function bind(name, fn) {
+    var el = document.querySelector('[data-win="' + name + '"]');
+    if (el) el.addEventListener('click', function (ev) { ev.stopPropagation(); run(fn); });
+  }
+  bind('min', function () { return win.minimize(); });
+  bind('max', function () { return win.toggleMaximize(); });
+  bind('close', function () { return win.close(); });
+  var edges = document.querySelectorAll('.edge[data-edge]');
+  for (var i = 0; i < edges.length; i++) {
+    (function (el) {
+      var dir = el.getAttribute('data-edge');
+      el.addEventListener('mousedown', function (ev) {
+        if (ev.button !== 0) return;
+        ev.preventDefault();
+        run(function () { return win.startResizeDragging(dir); });
+      });
+    })(edges[i]);
+  }
+  var tb = document.querySelector('.titlebar');
+  if (!tb) return;
+  // Drag the window from anywhere on the titlebar that is not a button. The drag is
+  // deliberately deferred by a beat: starting it on the first mousedown hands GTK a
+  // pointer grab that swallows the second click of a double-click, so the maximize
+  // gesture never arrives. A quick double-click maximizes instead; holding past the
+  // delay starts the move drag.
+  var DRAG_DELAY_MS = 260;
+  var dragTimer = null;
+  var pressed = false;
+  var wasDrag = false;
+  function isButtonTarget(ev) {
+    return !!(ev.target && ev.target.closest && ev.target.closest('.tbbtns'));
+  }
+  tb.addEventListener('mousedown', function (ev) {
+    if (ev.button !== 0) return;
+    if (isButtonTarget(ev)) return;
+    ev.preventDefault();
+    pressed = true;
+    if (ev.detail >= 2) {
+      // Second press of a double-click: cancel the pending drag so it cannot fight
+      // the maximize gesture, and do NOT toggle here. The one and only toggle lives
+      // in the dblclick handler below. Toggling on both the second mousedown and the
+      // dblclick fires twice per gesture — and because the first toggle's window-state
+      // update lands before the second runs, restoring from maximized would instantly
+      // re-maximize (the classic "maximizes but never restores" bug). (After a real
+      // drag, a fresh press starts the gesture over.)
+      if (wasDrag) { wasDrag = false; }
+      if (dragTimer) { clearTimeout(dragTimer); dragTimer = null; }
+      return;
+    }
+    if (dragTimer) clearTimeout(dragTimer);
+    dragTimer = setTimeout(function () {
+      dragTimer = null;
+      if (pressed) { wasDrag = true; run(function () { return win.startDragging(); }); }
+    }, DRAG_DELAY_MS);
+  });
+  tb.addEventListener('mouseup', function () { pressed = false; });
+  // The single maximize toggle for a double-click. It runs here — and only here — so
+  // each gesture toggles exactly once and a restore from maximized sticks instead of
+  // being undone by a second, stale-state toggle.
+  tb.addEventListener('dblclick', function (ev) {
+    if (isButtonTarget(ev)) return;
+    if (dragTimer) { clearTimeout(dragTimer); dragTimer = null; }
+    pressed = false;
+    run(function () { return win.toggleMaximize(); });
+  });
 })();

@@ -25,9 +25,15 @@ env_logger = "0.11"
 base64 = "0.22"
 # only the sync primitives: the dialog plugin answers on its own thread and the command awaits it
 tokio = { version = "1", features = ["sync"] }
-audioflow-engine = { path = "../engine", version = "0.1.2" }
+audioflow-engine = { path = "../engine", version = "0.2.0" }
 
 # MPRIS (media keys, panel widgets) speaks D-Bus, which only exists on Linux here; see mpris.rs.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# Library catalogue (desktop only): SQLite index, lofty header reads, filesystem watcher.
+rusqlite = { version = "0.44", features = ["bundled"] }
+notify = "8"
+lofty = { workspace = true }
+
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22.4"
 ndk-context = "0.1.1"

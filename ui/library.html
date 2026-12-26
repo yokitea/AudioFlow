@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AudioFlow Library</title>
+<link rel="stylesheet" href="library.css" />
+</head>
+<body>
+<div class="titlebar">
+  <span class="tb-title">AudioFlow Library</span>
+  <span class="tbbtns">
+    <button class="tbbtn" data-win="min" title="minimize" aria-label="minimize">&#8211;</button>
+    <button class="tbbtn" data-win="max" title="maximize" aria-label="maximize">&#9633;</button>
+    <button class="tbbtn close" data-win="close" title="close" aria-label="close">&#10005;</button>
+  </span>
+</div>
+<div class="edge n" data-edge="North"></div>
+<div class="edge s" data-edge="South"></div>
+<div class="edge w" data-edge="West"></div>
+<div class="edge e" data-edge="East"></div>
+<header class="libhead">
+  <div class="libtitle">
+    <span class="logo">AudioFlow</span>
+    <span class="sub">LIBRARY</span>
+  </div>
+  <div class="libactions">
+    <button class="btn" id="btnAddRoot" title="add a music folder to the catalogue">Add folder…</button>
+    <button class="btn" id="btnRescan" title="re-index every library folder">Rescan</button>
+    <button class="btn" id="btnOff" title="turn the library off; the database and folder list stay on disk">Turn off</button>
+  </div>
+</header>
+
+<div class="roots" id="roots"></div>
+
+<div class="libbar">
+  <input id="search" class="search" type="search" placeholder="Search artists and albums…" autocomplete="off" spellcheck="false" />
+  <span class="status" id="status">starting…</span>
+</div>
+
+<main class="libmain">
+  <aside class="artists">
+    <div class="paneltitle">ARTISTS <span id="artistCount"></span></div>
+    <ul id="artistList" class="artistlist"></ul>
+  </aside>
+  <section class="content" id="content"></section>
+</main>
+
+<div class="toast" id="toast"></div>
+<script src="library.js"></script>
+</body>
+</html>

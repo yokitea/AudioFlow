@@ -170,6 +170,55 @@ silently forget which output device you chose.
 
 The engine's own tests need no audio device - `--no-default-features` drops cpal entirely.
 
+## Library index (0.2.0)
+
+The library is a **catalogue, not a player**: it indexes big collections into SQLite and lets the
+user pick albums onto the existing shelf. It never decodes audio for playback purposes and never
+steers the transport.
+
+**Storage.** Desktop-only, `rusqlite` with the bundled SQLite (no system dependency). The database
+lives at `app_config_dir()/library.db` in WAL mode with `user_version = 1`; three tables:
+`roots` (path, status), `albums` (path, artist, title, year, `format_key`, `format_label`),
+`tracks` (path, position, title, duration). Albums are indexed by
+`(album_artist COLLATE NOCASE, format_label COLLATE NOCASE)` so the UI groups without re-sorting.
+
+**Metadata.** Tag headers are read with `lofty` - no full decode. DSD files carry a custom ID3v2
+block at the **end** of the `.dsf` stream, parsed by hand, so DSD albums are catalogued too.
+Folder semantics: a folder with a CUE sheet is one album; a folder with direct audio is one album
+(no recursion into artwork/scan subfolders); a parent without audio recurses into disc subfolders,
+each becoming its own album.
+
+**Grouping.** Lossless/PCM grouped by sample rate + bit depth; MP3 by rate + kbps; DSD by
+DSD64/128/256. Any album whose tracks disagree on those properties - including VBR MP3 with
+varying kbps - gets `format_label = "Mixed"`. Six unit tests cover the grouping and fingerprint
+logic.
+
+**Incremental rescan + watcher.** Every folder is fingerprinted from dir/file mtimes; a rescan
+re-reads only changed albums (the UI distinguishes *Checking folders…* from *Indexing N changed
+albums…*). A recursive `notify` watcher applies live changes. A root that disappears (unplugged
+drive) is marked `unavailable` and its albums are retained, not deleted.
+
+**Shelf ownership moved to Rust.** The shelf and `library_enabled` are no longer editable from the
+main window: `save_prefs` preserves the stored `shelf` and `library_enabled`, while `set_shelf`
+and `pickup_album` write under `prefs_lock`. `pickup_album` checks duplicates and the 15-album
+cap in Rust, persists the shelf, and emits `audioflow://shelf` with `origin: "library"`; the deck
+refreshes via `scan_shelf` **without** `load_reel`, so playback keeps rolling.
+
+**`library_enabled`** (`#[serde(default)]`, default false) gates the feature: when off, the
+scanner worker is stopped and joined, the window hidden, but the database and roots are kept.
+Re-enabling via `library_open` restarts the scan without re-reading unchanged folders.
+
+**Linux window chrome (0.2.0).** The native menu bar is now built only on macOS
+(`#[cfg(target_os = "macos")]` around the `Submenu "AudioFlow"`), which removes the GTK white
+strip under the custom titlebar. Both windows run undecorated and draw a dark titlebar: dragging
+is driven from JS via `win.startDragging()` (`-webkit-app-region: drag` is a no-op on WebKitGTK),
+deferring the drag 260 ms so a double-click is never eaten as a drag. The double-click handler is
+the **sole** caller of `toggleMaximize` - an earlier revision toggled twice per gesture (once from
+`mousedown` with `detail >= 2`, once from `dblclick` fallback), and the first toggle's async state
+update landed before the second ran, so restoring from maximized instantly re-maximized. Verified
+empirically with XTEST: drag moves the window, double-click maximizes and restores, the □ button
+toggles, − minimizes, and the library's ✕ hides its window while the app keeps running.
+
 ## Build and packaging
 
 `cargo tauri build` on the host produces that host's bundle: `.app` + `.dmg` on macOS, `.msi` +
@@ -195,8 +244,10 @@ without changes.
 
 ```
 crates/engine/   the DSP: decoder, resampler, limiter, meters, gapless feeder, device planner
-crates/app/      Tauri 2 shell: commands, the engine thread, the IPC contract
+crates/app/      Tauri 2 shell: commands, the engine thread, the IPC contract,
+                 library_index.rs (SQLite catalogue: roots/albums/tracks, scanner, watcher)
 ui/              the deck: index.html, style.css, vu.js (dial), deck.js (controller)
+ui/              the library window: library.html, library.css, library.js (desktop only)
 crates/app/icons/ the app icon set, generated from ICON_AF.png at the repo root
 scripts/         dev / build / verify
 ```

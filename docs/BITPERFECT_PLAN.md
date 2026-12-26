@@ -1,7 +1,8 @@
 # Plan - Android bit-perfect untuk 0.3.0
 
-Dokumen perencanaan. **Belum ada implementasi** di sini. Dasar bukti dan sumbernya ada di
-`docs/BITPERFECT_ANDROID.md`; plan ini hanya menjabarkannya jadi langkah kerja.
+Dokumen perencanaan dan status kerja. **M0 (probe) dan M1 (backend AAudio + readback di engine)
+sudah selesai**; M2–M5 masih terbuka. Dasar bukti dan sumbernya ada di
+`docs/BITPERFECT_ANDROID.md`; plan ini menjabarkannya jadi langkah kerja.
 
 ## Approach
 
@@ -184,6 +185,8 @@ Total: sekitar 12-20 hari kerja, tergantung ketersediaan DAC USB.
 
 ## Open Questions
 
-- Apakah AAudio EXCLUSIVE di 12S Ultra/Galaxy A21s benar-benar membuka MMAP (M0 menjawab)?
+- ~~Apakah AAudio EXCLUSIVE di 12S Ultra/Galaxy A21s benar-benar membuka MMAP~~ **sudah dijawab
+  M0**: 12S Ultra tidak pernah granted; Galaxy A21s GO parsial di 48 kHz PCM16 (lihat
+  `BITPERFECT_ANDROID.md`).
 - Apakah HAL USB Xiaomi/Samsung mendukung `AUDIO_OUTPUT_FLAG_BIT_PERFECT` (butuh USB DAC)?
 - Kapan USB DAC tersedia untuk pengujian M3/M4?

@@ -1,7 +1,9 @@
 # Bit-perfect di Android: opsi, bukti, dan rekomendasi untuk 0.3.0
 
 Riset untuk AudioFlow (engine Rust + cpal 0.18.2/AAudio, UI Tauri WebView).
-Perangkat uji: Redmi 13C (23106RN0DA, `gale`), Android 13 / SDK 33, arm64. Tidak ada USB DAC di mesin ini.
+Perangkat uji: Redmi 13C (23106RN0DA, `gale`), Android 13 / SDK 33, arm64; Xiaomi 12S Ultra
+(`thor`), Android 15 / SDK 35; Samsung Galaxy A21s (`a21s`, SM-A217F), Android 12 / SDK 31.
+Tidak ada USB DAC di mesin ini.
 
 # Ringkasan
 
@@ -13,10 +15,11 @@ Perangkat uji: Redmi 13C (23106RN0DA, `gale`), Android 13 / SDK 33, arm64. Tidak
 - **Bluetooth tidak mungkin bit-perfect**: audio dikompresi codec A2DP (SBC/AAC/LDAC/aptX), lewat mixer dan kontrol volume framework.
 - **Rekomendasi 0.3.0:** perbaikan kecil dan jujur (request exclusive/low-latency, baca balik hasilnya, pilih device USB, tampilkan alasan), plus integrasi bit-perfect mixer attributes untuk Android 14+ bila ada DAC. Jangan menulis driver USB sendiri di 0.3.0.
 - **Update 22 Des 2026 (probe M0):** Galaxy A21s (SDK 31) device pertama yang diuji yang grants EXCLUSIVE MMAP di 48 kHz PCM16 — jalur bit-perfect nyata tanpa DAC. 12S Ultra dan Redmi 13C tidak pernah grants exclusive. Rekomendasi 0.3.0 bertambah: backend Android (M1) bisa mengimplementasikan EXCLUSIVE+LOW_LATENCY+PCM16@48k sebagai jalur bit-perfect dengan readback dan lampu yang jujur per device.
+- **Update 22 Des 2026 (M1):** backend AAudio exclusive + readback sudah mendarat di engine (`crates/engine/src/aaudio.rs`, commit `07c25ba`); plan dan status lanjutannya ada di `docs/BITPERFECT_PLAN.md` (M2 UI truth states masih terbuka).
 
 # Opsi
 
-**Baseline AudioFlow saat ini:** `crates/engine/src/device.rs` (`Devices::plan`) memaku rate Android ke rate default device dan mengomentari bahwa jalur bit-perfect tidak tersedia lewat AAudio; `DEVICE_PERIOD_FRAMES = 4096`. Lampu BIT PERFECT dihitung di `crates/engine/src/player.rs` dan `crates/engine/src/pipeline.rs` (`refresh_facts`) dari `needs_resample`, gain, volume, limiter, dan channel adaptation. `crates/engine/src/dsd.rs` selalu menurunkan DSD ke PCM. `docs/ANDROID_PORT.md` Fase 6 mencatat "Device rate: selalu 48000 Hz (AAudio mixer)".
+**Baseline saat riset ini ditulis (sebelum M1; backend exclusive sekarang ada di `crates/engine/src/aaudio.rs`, lihat `BITPERFECT_PLAN.md`):** `crates/engine/src/device.rs` (`Devices::plan`) memaku rate Android ke rate default device dan mengomentari bahwa jalur bit-perfect tidak tersedia lewat AAudio; `DEVICE_PERIOD_FRAMES = 4096`. Lampu BIT PERFECT dihitung di `crates/engine/src/player.rs` dan `crates/engine/src/pipeline.rs` (`refresh_facts`) dari `needs_resample`, gain, volume, limiter, dan channel adaptation. `crates/engine/src/dsd.rs` selalu menurunkan DSD ke PCM. `docs/ANDROID_PORT.md` Fase 6 mencatat "Device rate: selalu 48000 Hz (AAudio mixer)".
 
 ## 1. AAudio `AAUDIO_SHARING_MODE_EXCLUSIVE` + performance mode
 
@@ -220,7 +223,7 @@ Detail 12S Ultra:
 - `usb_audio_policy_configuration.xml`: `usb_device output` tanpa flag dan tanpa samplingRates (dinamis mengikuti DAC); tidak ada `bit_perfect` di seluruh config audio vendor (grep kosong).
 - Implikasi: source 48 kHz **berpotensi** bit-perfect bila exclusive MMAP benar-benar terbuka di device ini; source rate lain tetap lewat SRC. `AudioMixerAttributes` BIT_PERFECT kemungkinan besar tidak didukung tanpa flag HAL, tetapi kepastiannya menunggu USB DAC untuk `getSupportedMixerAttributes`.
 
-Samsung Galaxy A21s belum diukur.
+Samsung Galaxy A21s sudah diukur 22 Des 2026 — lihat bagian di bawah.
 
 # Hasil probe AAudio (M0) — Xiaomi 12S Ultra (`thor`), 22 Des 2026
 
@@ -345,16 +348,6 @@ dari run pertama, run kedua mengonfirmasi pola yang sama dengan burst sedikit be
 **NO-GO** — sama seperti 12S Ultra: exclusive tidak pernah granted, MMAP tidak dipakai,
 mixer 48 kHz. Lampu BIT PERFECT device ini = **MIXED** ("AudioFlinger mixer 48 kHz;
 EXCLUSIVE ditolak → SHARED; isMMapUsed=false; hw rate tidak diketahui via API di Android 13").
-
-## Status M0
-
-| Device | SDK | Probe AAudio | Hasil |
-| --- | --- | --- | --- |
-| Xiaomi 12S Ultra (`thor`) | 35 | ✅ 22 Des 2026 | NO-GO exclusive MMAP; hw 48k I24 |
-| Redmi 13C (`gale`) | 33 | ✅ 22 Des 2026 | NO-GO exclusive MMAP; hw getter UNAVAILABLE |
-| Samsung Galaxy A21s (`a21s`) | 31 | ✅ 22 Des 2026 | **GO (parsial)**: EXCLUSIVE MMAP 48k PCM16 |
-
-Ketiga device selesai — **M0 lengkap, DoD terpenuhi**.
 
 # Hasil probe AAudio (M0) — Samsung Galaxy A21s (`a21s`, SM-A217F), 22 Des 2026
 

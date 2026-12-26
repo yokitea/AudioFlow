@@ -278,11 +278,16 @@ it. Without that margin the "never exceeds" test fails on its own transients.
 guard engaged, channel fold, or a container width that can't survive the f32 round trip) **and** the
 device is held directly (CoreAudio hog mode on macOS, WASAPI exclusive mode on Windows, a `hw:` PCM
 on Linux). If the DSP is exact but the OS mixer is in the path - shared mode when exclusive was
-refused or not asked for, a non-`hw:` ALSA device, AAudio on Android - the lamp reads `SHARED`:
+refused or not asked for, a non-`hw:` ALSA device, shared AAudio on Android - the lamp reads `SHARED`:
 same-rate shared output is necessary but not sufficient, since the system volume and other clients
 can still mix. If exclusive access was requested and refused,
 the deck keeps playing shared, says why in the path strip, and reports
 `DeckState.exclusive_error`. Volume has its own fact, so the strip blames the knob and not the trim.
+
+On Android, 0.3.0 M1 adds an AAudio exclusive backend with `OutputReality` readback (Galaxy A21s
+can grant EXCLUSIVE MMAP at 48 kHz PCM16); the deck's three-state Android lamp (`BIT PERFECT` /
+`MIXED` / `UNKNOWN`) lands with M2 in `docs/BITPERFECT_PLAN.md`, so until then the lamp still
+reports shared output.
 
 **Meters are published through atomics.** The audio callback writes; the UI polls. Nothing in the
 metering path allocates, locks, or can block a 256-sample deadline.

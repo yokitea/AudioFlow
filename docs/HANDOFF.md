@@ -398,6 +398,13 @@ jebakan yang sudah makan waktu. Ditulis 29 Nov 2026 (rilis `v0.1.0`).
 >   setengahnya sampai driver mengabulkan. Driver jujur tidak pernah sampai ke probe ini.
 >   Terbukti di Realtek 44100/96000 Hz - kedua rate dulu menghasilkan sunyi total.
 
+**Update 22 Des 2026 (Android bit-perfect, M0–M1):** probe AAudio di tiga device selesai
+(12S Ultra dan Redmi 13C NO-GO exclusive MMAP; Galaxy A21s GO parsial EXCLUSIVE MMAP 48 kHz
+PCM16) dan backend AAudio exclusive + readback sudah mendarat di engine
+(`crates/engine/src/aaudio.rs`, `OutputReality` di `model.rs`, commit `07c25ba`). Rincian hasil
+dan sisa milestone (M2 UI truth states, M3 USB DAC, M4 DoP, M5 rilis 0.3.0) ada di
+`docs/BITPERFECT_ANDROID.md` dan `docs/BITPERFECT_PLAN.md`.
+
 ## Konsep AF
 
 AudioFlow bukan jukebox, bukan playlist manager, dan bukan pengganti WinAmp/iTunes/Audirvana/Fidelia.
@@ -456,11 +463,15 @@ bukan resume — lihat update 14 Des 2026.)
 ## Status
 
 - Aplikasi jalan: decode → [resample] → [trim] → [volume] → true-peak guard → ring → DAC, bit
-  transparent di jalur default, gapless, macOS/Windows/Linux.
+  transparent di jalur default, gapless, macOS/Windows/Linux/Android.
 - Yang sudah ada: shelf album + queue lagu, play/pause/stop/next/prev, seek ke track, dobel klik
   nama lagu, drag & drop folder ke deck, hapus album, clear playlist, knob volume (gain di engine,
   bukan mixer OS), pilihan device, read-ahead 12 detik, dukungan CUE sheet dan DSD.
-- Rilis: tag `v0.1.0`. DMG macOS dibangun lokal, `.deb`/`.rpm`/`.AppImage`/`.msi`/NSIS dari CI.
+- Rilis: tag terakhir `v0.1.3` (juga tersedia `v0.1.2`, `v0.1.1`, `v0.1.0-final`). DMG macOS
+  dibangun lokal, `.deb`/`.rpm`/`.AppImage`/`.msi`/NSIS dari CI.
+- Android: parity 0.1.1 selesai (SAF, foreground service, media keys/notifikasi, packaging);
+  bit-perfect 0.3.0 M0 (probe 3 device) + M1 (backend AAudio exclusive + readback) selesai,
+  M2–M5 terbuka - lihat `docs/BITPERFECT_PLAN.md`.
 
 ## Peta kode
 
@@ -476,17 +487,25 @@ crates/engine/          mesin audio, tanpa UI, bisa dites tanpa device (feature 
   pipeline.rs           feeder thread: decode → proses → ring; FeedStatus (counter, fakta)
   player.rs             pemilik stream cpal, transport, config, device switch
   device.rs             enumerasi cpal + pemilihan device/rate
+  source.rs             pintu byte (opener SAF di Android)
   coreaudio.rs          macOS saja: hog mode (EXCL) + readback period device
+  wasapi.rs             Windows saja: WASAPI exclusive mode (EXCL)
+  aaudio.rs             Android saja: backend AAudio exclusive + readback (0.3.0 M1)
+  error.rs              tipe error engine
 crates/app/             shell Tauri 2
   main.rs               semua #[tauri::command] + Prefs (audioflow.json)
   engine_thread.rs      satu thread memiliki Player; Req/Resp lewat channel
+  saf.rs                Android saja: opener content:// lewat JNI
+  album_folder.rs       Android saja: SAF tree walker -> album/reel (+ cover)
+  media.rs              Android saja: jembatan Rust <-> Kotlin playback service
   mpris.rs              Linux saja: media keys / Now Playing lewat MPRIS (D-Bus)
   now_playing.rs        macOS saja: media keys / Now Playing lewat MPRemoteCommandCenter
 ui/                     front end plain JS, TANPA build step
   index.html            layout deck
   style.css             walnut, dial, tombol
   vu.js                 fisika jarum VU
-  deck.js               semua logika UI + polling snapshot 33 ms
+  deck.js               semua logika UI + polling snapshot 16 ms
+spikes/                 probe Android: stereo-probe, aaudio-probe
 scripts/                dev.sh, verify.sh, build.sh
 .github/workflows/ci.yml  test 3 OS → build installer → draft release
 ```
@@ -540,7 +559,7 @@ Preferensi disimpan di `app_config_dir()/audioflow.json` (tulis-lalu-rename, bia
 Di mesin ini (Windows, PowerShell, dari `D:\AudioFlow`):
 
 ```powershell
-cargo test -p audioflow-engine --release       # 34 unit test + integration test, tanpa device
+cargo test -p audioflow-engine --release       # unit + integration test, tanpa device
 cargo fmt --all --check
 cargo clippy -p audioflow-engine --all-targets -- -D warnings
 cargo build -p audioflow-app                   # binary: target\debug\audioflow-app.exe

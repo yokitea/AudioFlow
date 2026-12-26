@@ -1,9 +1,11 @@
 # Android port plan - AudioFlow 0.1.1
 
-Status: **direncanakan, belum dimulai** (7 Des 2026). Dokumen ini sengaja disimpan di repo supaya
-bisa dieksekusi dari mesin mana pun - terutama Linux. SDK/NDK sudah terpasang di mesin Linux utama,
-tapi audit 7 Des 2026 menemukan beberapa blocker environment (JDK, PATH, target dir) yang harus
-dibereskan sebelum Fase 0 - lihat "Perbaikan environment sebelum Fase 0".
+Status: **dieksekusi 7 Des 2026 — Fase 0–7 selesai untuk parity 0.1.1** (lihat tabel status tiap
+fase; sisa verifikasi device: cover art SAF, reboot penuh, tinggi 640 dp, media key headset fisik).
+Dokumen ini sengaja disimpan di repo supaya bisa dieksekusi dari mesin mana pun - terutama Linux.
+Audit 7 Des 2026 menemukan blocker environment (JDK, PATH, target dir) yang sudah dibereskan sebelum
+Fase 0 - lihat "Perbaikan environment sebelum Fase 0". Bit-perfect Android untuk 0.3.0 direncanakan
+terpisah di `docs/BITPERFECT_PLAN.md`.
 
 Aturan baca: plan ini memaku scope ke **parity 0.1.1**. Kalau suatu tugas tidak punya padanan di
 desktop, itu bukan tugas porting - itu 0.3.0 atau JukeFlow.
@@ -119,8 +121,9 @@ dan JDK 21 dulu. Target `aarch64-linux-android` sendiri sudah terpasang di rustu
 ## Arsitektur target
 
 ```
-crates/engine/            TIDAK berubah (cpal AAudio menangani output Android)
+crates/engine/            desktop tidak berubah; Android: cpal AAudio + backend exclusive aaudio.rs (0.3.0 M1)
   source.rs               satu-satunya pintu byte; Android memasang opener SAF
+  aaudio.rs               Android saja: backend AAudio exclusive + readback (M1, lihat BITPERFECT_PLAN.md)
 crates/app/
   lib.rs                  #[cfg_attr(mobile, tauri::mobile_entry_point)] + mod saf/album_folder/media
   saf.rs                  opener content:// lewat JNI
@@ -130,9 +133,11 @@ crates/app/
 ui/                       UI yang sama; EXCL disembunyikan di Android; drawer shelf
 ```
 
-- Output audio lewat **cpal AAudio** (native). Bit-perfect tidak dijamin: AudioFlinger umumnya
-  me-resample ke rate device. Lampu BIT PERFECT tetap dibaca dari `PipelineFacts` dan kemungkinan
-  besar mati di Android - itu jujur, bukan bug.
+- Output audio default lewat **cpal AAudio** (native, shared). Sejak 0.3.0 M1 ada jalur exclusive
+  FFI AAudio di `crates/engine/src/aaudio.rs` yang hanya dipakai kalau readback lolos (Galaxy A21s:
+  EXCLUSIVE MMAP 48 kHz PCM16); device/rate lain tetap fallback shared + SRC. Lampu BIT PERFECT di
+  Android masih memakai reading lama sampai M2 (UI truth states) selesai - lihat
+  `docs/BITPERFECT_PLAN.md`.
 - Lifecycle playback ada di **Kotlin foreground service** (tipe `mediaPlayback`), bukan activity.
   Rust tetap pemilik `Player` di engine thread; service menjaga proses hidup dan mengirim transport
   lewat channel/JNI.

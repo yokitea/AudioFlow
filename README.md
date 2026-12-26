@@ -116,6 +116,9 @@ verification tables, design notes) lives in [docs/DSP.md](docs/DSP.md).
 
 - [docs/DSP.md](docs/DSP.md) - the DSP and engineering detail.
 - [docs/HANDOFF.md](docs/HANDOFF.md) - hand-off notes for working on the code.
+- [docs/ANDROID_PORT.md](docs/ANDROID_PORT.md) - the Android 0.1.1 port plan and status.
+- [docs/BITPERFECT_ANDROID.md](docs/BITPERFECT_ANDROID.md) - Android bit-perfect research and probe results.
+- [docs/BITPERFECT_PLAN.md](docs/BITPERFECT_PLAN.md) - Android bit-perfect 0.3.0 plan (M0–M5).
 
 ## License
 

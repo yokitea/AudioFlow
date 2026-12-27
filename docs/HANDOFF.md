@@ -968,9 +968,14 @@ Titik sentuh yang biasanya cukup satu-dua file:
 `0.3.0` = kumpulan fitur tambahan (lihat tabel usulan audit). Jangan campur keduanya dalam satu
 commit/rilis.
 
-**0.2.0 published 27 Des 2026** dari tag `v0.2.0` di commit `0aa369f` (8 asset: Linux
-`.deb`/`.rpm`/`.AppImage`/sumber pacman, Windows `.msi`/`.exe`; **DMG macOS belum** — build di
-Hackintosh lalu upload manual, runner macOS hosted tidak pernah ter-acquire). Isi: library katalog
+**0.2.0 published 27 Des 2026** dari tag `v0.2.0` di commit `0aa369f` (9 asset: Linux
+`.deb`/`.rpm`/`.AppImage`/sumber pacman, Windows `.msi`/`.exe`, **macOS `AudioFlow_0.2.0_universal.dmg`**).
+DMG universal direncanakan via job `macos` baru di ci.yml (commit `19d601a`): `cargo tauri build
+--target universal-apple-darwin` di macos-latest → satu DMG Intel + Apple Silicon, artifact
+`audioflow-macos-installers` (pola release job otomatis collect), lalu `gh release upload v0.2.0
+--clobber`. Runner macOS hosted KALI INI ter-acquire (18m52s, hijau) — jadi kegagalan acquire
+sebelumnya kapasitas sesaat, bukan permanen; job sengaja jalan di semua event dulu buat observasi.
+DMG **unsigned** (Gatekeeper warning, right-click → Open); notarization belum ada. Isi: library katalog
 SQLite + titlebar custom (lihat blok update 27 Des di atas). Tag sempat dipindah dua kali karena
 CI merah: (1) clippy Rust 1.101 error `field_reassign_with_default` di test engine `model.rs`
 (fix `aac4bb2`), (2) `cargo fmt` dari fix itu (`f165c1c`), (3) job engine macOS di-cancel karena

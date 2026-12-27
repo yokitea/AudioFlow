@@ -458,6 +458,38 @@ kode sudah di-commit, CI belum jalan untuk versi ini.
 - Versi di-bump 0.2.0 (workspace, app, tauri.conf.json, Android). Engine, `PipelineFacts`, dan lampu
   BIT PERFECT tidak disentuh. Scope commit: app crate + UI saja.
 
+**Update 27 Des 2026 (v0.3.0, mini player):** jendela ketiga - mini player (shelf + transport
+saja) mendarat di desktop dan rilis sebagai `v0.3.0`. Android bit-perfect M2-M5 bergeser ke
+0.4.0+ (lihat `docs/BITPERFECT_PLAN.md`).
+
+- **Mini player** (`ui/mini.html` + `ui/mini.js` + `ui/mini.css`, jendela Tauri label `mini`,
+  400x620 undecorated dark): daftar shelf + transport (prev/play-pause/stop/next) + scrub + volume.
+  Tombol MINI di sidehead deck (`ui/index.html` + `ui/deck.js`) memanggil `mini_open`; di
+  Android tombol disembunyikan (tidak ada padanan AAudio yang setara).
+- **Toggle satu jendela:** `mini_open` (command `crates/app/src/lib.rs`) menampilkan mini DAN
+  menyembunyikan main; `CloseRequested` label `mini` hide mini + show main; main close tetap
+  destroy library+mini. Engine tetap satu-satunya pemilik session - mini tidak punya stream sendiri.
+- **`now_playing` command:** expose `Req::NowPlaying`; struct `NowPlaying` di `engine_thread.rs`
+  sekarang `serde::Serialize`. `DeckState` tidak membawa identitas album, jadi engine satu-satunya
+  saksi reel yang dimuat (`track` 0-based). Mini poll 250 ms.
+- **`current_reels` cache:** `REEL_CACHE: Mutex<Vec<Reel>>` static di `engine_thread.rs` (desktop
+  only), diisi tiap emit progresif `audioflow://reels`. Boot mini pakai cache dulu; baru jatuh ke
+  `scan_shelf` kalau kosong. Menghindari scan penuh kedua karena deck boot juga scan.
+- **Volume mini:** taper kuadratik deck (`VOL_MIN` -60), throttle kirim engine 60 ms, persist via
+  echo config penuh `load_prefs`-`save_prefs` (`save_prefs` overwrite `stored.config` wholesale).
+- **Titlebar mini:** pola sama dengan deck/library termasuk fix single-toggle (hanya `dblclick`
+  toggle maximize; `mousedown detail>=2` batalkan timer drag 260 ms; `startDragging()` karena
+  `-webkit-app-region: drag` no-op di WebKitGTK).
+- **Verifikasi empiris (XTEST ctypes libX11+libXtst, Openbox/LXQt):** toggle dua arah terbukti via
+  `Map State` `xwininfo` (main IsUnMapped + mini IsViewable, lalu sebaliknya setelah klik ✕);
+  klik row shelf → `load_reel` + highlight pindah; stop/play glyph flip dengan posisi bertahan;
+  scrub seek 0:30→1:47 (33% dari 5:26); drag volume → `volume_db -38.4` persist di
+  `audioflow.json`. Jendela pindah posisi tiap show → koordinat klik WAJIB direkomputasi dari
+  `xwininfo -root -tree` tiap iterasi; raise dulu (`XRaiseWindow`) karena Chrome di sesi ini
+  menutupi seluruh app dan klik mendarat di Chrome kalau tidak di-raise.
+- Versi di-bump 0.3.0 (workspace, app, tauri.conf.json, Android versionCode 10300). Engine tidak
+  disentuh. Capability `default.json` kini `["main","library","mini"]`.
+
 ## Konsep AF
 
 AudioFlow bukan jukebox, bukan playlist manager, dan bukan pengganti WinAmp/iTunes/Audirvana/Fidelia.
@@ -964,8 +996,9 @@ Titik sentuh yang biasanya cukup satu-dua file:
 
 ## Rilis
 
-**Roadmap versi:** `0.1.0` = player lossless desktop, **closed** — jangan diubah lagi.
-`0.3.0` = kumpulan fitur tambahan (lihat tabel usulan audit). Jangan campur keduanya dalam satu
+**Roadmap versi:** `0.1.0` = player lossless desktop, **closed** - jangan diubah lagi.
+`0.2.0` = library katalog + titlebar custom, **published**. `0.3.0` = mini player desktop,
+**published**; Android bit-perfect M2-M5 bergeser ke `0.4.0+`. Jangan campur versi dalam satu
 commit/rilis.
 
 **0.2.0 published 27 Des 2026** dari tag `v0.2.0` di commit `0aa369f` (9 asset: Linux

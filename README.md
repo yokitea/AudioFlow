@@ -56,6 +56,10 @@ SHARED instead, because exact samples through a mixer are not the same promise.
   other apps (a browser, a game, a call) go silent on it or report it as in use. Turn EXCL off
   to share it again, or point them at another output. The device is released as soon as the
   transport stops - EXCL only exists while a stream does.
+- **A mini player for the desk beside you.** The MINI button opens a compact window with only the
+  shelf and the transport: pick an album, play, pause, stop, skip, scrub, and set the volume.
+  It replaces the deck while it is up, and closing it brings the deck back. The engine keeps
+  playing either way - the mini window never owns a second stream.
 
 ## Using it
 

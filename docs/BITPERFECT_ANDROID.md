@@ -1,4 +1,4 @@
-# Bit-perfect di Android: opsi, bukti, dan rekomendasi untuk 0.3.0
+# Bit-perfect di Android: opsi, bukti, dan rekomendasi untuk 0.4.0
 
 Riset untuk AudioFlow (engine Rust + cpal 0.18.2/AAudio, UI Tauri WebView).
 Perangkat uji: Redmi 13C (23106RN0DA, `gale`), Android 13 / SDK 33, arm64; Xiaomi 12S Ultra
@@ -16,6 +16,7 @@ Tidak ada USB DAC di mesin ini.
 - **Rekomendasi 0.3.0:** perbaikan kecil dan jujur (request exclusive/low-latency, baca balik hasilnya, pilih device USB, tampilkan alasan), plus integrasi bit-perfect mixer attributes untuk Android 14+ bila ada DAC. Jangan menulis driver USB sendiri di 0.3.0.
 - **Update 22 Des 2026 (probe M0):** Galaxy A21s (SDK 31) device pertama yang diuji yang grants EXCLUSIVE MMAP di 48 kHz PCM16 — jalur bit-perfect nyata tanpa DAC. 12S Ultra dan Redmi 13C tidak pernah grants exclusive. Rekomendasi 0.3.0 bertambah: backend Android (M1) bisa mengimplementasikan EXCLUSIVE+LOW_LATENCY+PCM16@48k sebagai jalur bit-perfect dengan readback dan lampu yang jujur per device.
 - **Update 22 Des 2026 (M1):** backend AAudio exclusive + readback sudah mendarat di engine (`crates/engine/src/aaudio.rs`, commit `07c25ba`); plan dan status lanjutannya ada di `docs/BITPERFECT_PLAN.md` (M2 UI truth states masih terbuka).
+- **Update 27 Des 2026:** `v0.3.0` rilis di desktop (mini player, commit `552313f`); milestone Android M2-M5 bergeser ke **0.4.0+** - lihat `docs/BITPERFECT_PLAN.md`.
 
 # Opsi
 

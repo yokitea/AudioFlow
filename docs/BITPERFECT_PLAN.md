@@ -1,8 +1,11 @@
-# Plan - Android bit-perfect untuk 0.3.0
+# Plan - Android bit-perfect untuk 0.4.0
 
 Dokumen perencanaan dan status kerja. **M0 (probe) dan M1 (backend AAudio + readback di engine)
-sudah selesai**; M2–M5 masih terbuka. Dasar bukti dan sumbernya ada di
+sudah selesai**; M2-M5 masih terbuka. Dasar bukti dan sumbernya ada di
 `docs/BITPERFECT_ANDROID.md`; plan ini menjabarkannya jadi langkah kerja.
+
+> **Update 27 Des 2026:** `0.3.0` rilis di desktop (mini player, commit `552313f`) tanpa
+> milestone Android. Semua milestone di bawah (M2-M5) kini bertarget **0.4.0+**.
 
 ## Approach
 
@@ -24,7 +27,7 @@ masuk hanya setelah jalur PCM bit-perfect terbukti dengan DAC fisik.
 - Out:
   - Driver USB audio sendiri (UAPP-style) - backlog 0.4+.
   - Native DSD, Bluetooth bit-perfect (tidak mungkin), perubahan apa pun untuk desktop/iOS,
-    publikasi rilis 0.3.0 saat plan ini ditulis.
+    publikasi rilis 0.4.0 saat plan ini ditulis.
 
 ## Milestone dan estimasi
 
@@ -35,7 +38,7 @@ masuk hanya setelah jalur PCM bit-perfect terbukti dengan DAC fisik.
 | M2 | UI truth states | 2-3 hari | |
 | M3 | USB DAC + AudioMixerAttributes | 3-5 hari (butuh DAC) | |
 | M4 | DoP (kondisional) | 2-4 hari | |
-| M5 | Rilis 0.3.0 | 1 hari | |
+| M5 | Rilis 0.4.0 | 1 hari | |
 
 Total: sekitar 12-20 hari kerja, tergantung ketersediaan DAC USB.
 
@@ -155,13 +158,13 @@ Total: sekitar 12-20 hari kerja, tergantung ketersediaan DAC USB.
 - [ ] **DoD M4:** DSD tereproduksi via DoP tanpa konversi ke PCM jika dan hanya jika rantai
       bit-perfect; selain itu tetap dikonversi dan lampu mati.
 
-### M5 - Rilis 0.3.0
+### M5 - Rilis 0.4.0
 
-- [ ] Naikkan versi ke 0.3.0 (Cargo.toml workspace, tauri.conf.json, versionCode Android).
+- [ ] Naikkan versi ke 0.4.0 (Cargo.toml workspace, tauri.conf.json, versionCode Android).
 - [ ] Update `docs/HANDOFF.md` + `docs/BITPERFECT_ANDROID.md` dengan hasil akhir.
 - [ ] Build APK signed, Linux lokal, Windows via GH Actions, macOS saat Mac tersedia.
-- [ ] Buat rilis `v0.3.0` di GitHub dengan semua aset.
-- [ ] **DoD M5:** rilis 0.3.0 berisi aset semua platform yang tersedia saat itu.
+- [ ] Buat rilis `v0.4.0` di GitHub dengan semua aset.
+- [ ] **DoD M5:** rilis 0.4.0 berisi aset semua platform yang tersedia saat itu.
 
 ## Validation
 

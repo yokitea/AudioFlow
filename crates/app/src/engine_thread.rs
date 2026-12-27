@@ -30,6 +30,24 @@ use audioflow_engine::library::Reel;
 use audioflow_engine::model::{DeckState, EngineConfig, Meters, TrackInfo, TIME_BUCKETS};
 use audioflow_engine::Player;
 
+/// The most recent scan result, kept so a window opened after the fact (the mini player) can
+/// show the shelf without forcing a second full read of every folder. Updated on every
+/// `audioflow://reels` emit; the engine remains the source of truth for playback.
+#[cfg(desktop)]
+static REEL_CACHE: std::sync::Mutex<Vec<Reel>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(desktop)]
+pub fn cache_reels(list: Vec<Reel>) {
+    if let Ok(mut g) = REEL_CACHE.lock() {
+        *g = list;
+    }
+}
+
+#[cfg(desktop)]
+pub fn cached_reels() -> Vec<Reel> {
+    REEL_CACHE.lock().map(|g| g.clone()).unwrap_or_default()
+}
+
 pub enum Req {
     /// Reels delivered by the shelf reader, replaced wholesale after every folder.
     SetReels(Vec<Reel>),
@@ -56,9 +74,10 @@ pub enum Req {
     Shutdown,
 }
 
-/// One answer to [`Req::NowPlaying`], in the shapes MPRIS wants.
+/// One answer to [`Req::NowPlaying`], in the shapes MPRIS wants. Serialize because the
+/// desktop mini player polls it through a Tauri command; MPRIS consumes it field by field.
 #[cfg_attr(mobile, allow(dead_code))]
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize)]
 pub struct NowPlaying {
     pub album: String,
     pub artist: String,
@@ -479,6 +498,7 @@ fn start_shelf(app: tauri::AppHandle, tx: Sender<Packet>, dirs: Vec<String>) {
                 "audioflow://reels",
                 serde_json::json!({"albums": 0, "tracks": 0, "seconds": 0.0, "reels": []}),
             );
+            cache_reels(Vec::new());
             return;
         }
         desktop_shelf(&app, &tx, &dirs);
@@ -528,6 +548,7 @@ fn desktop_shelf(app: &tauri::AppHandle, tx: &Sender<Packet>, dirs: &[String]) {
                 "reels": all,
             }),
         );
+        cache_reels(all.clone());
     }
 }
 

@@ -27,7 +27,7 @@ mod now_playing;
 #[cfg(mobile)]
 mod saf;
 
-use engine_thread::{EngineHandle, EngineProxy, Req, Resp};
+use engine_thread::{EngineHandle, EngineProxy, NowPlaying, Req, Resp};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -775,6 +775,72 @@ async fn snapshot(state: State<'_, AppState>) -> Result<Snapshot, String> {
     }
 }
 
+/// What is actually loaded and playing right now, in the shape MPRIS already answers with.
+/// The mini player polls this so its selection and now-playing label stay honest even when
+/// playback was started from the deck, the media keys, or MPRIS itself — the engine is the
+/// only witness of what it holds, and DeckState deliberately carries no album identity.
+#[cfg(desktop)]
+#[tauri::command]
+async fn now_playing(state: State<'_, AppState>) -> Result<NowPlaying, String> {
+    let p = proxy_of(&state)?;
+    let r = tauri::async_runtime::spawn_blocking(move || p.call(Req::NowPlaying))
+        .await
+        .map_err(|e| e.to_string())?;
+    match r {
+        Resp::NowPlaying(n) => Ok(n),
+        _ => Err("unexpected engine reply".into()),
+    }
+}
+
+/// The most recent scan result, so a window opened after the fact (the mini player) can show
+/// the shelf without forcing a second full read of every folder. Empty until the first scan
+/// completes; callers fall back to scan_shelf in that case.
+#[cfg(desktop)]
+#[tauri::command]
+async fn current_reels() -> Vec<audioflow_engine::library::Reel> {
+    engine_thread::cached_reels()
+}
+
+/// The mini player: a second window that shows only the shelf and the transport. Like the
+/// library it is created on demand and hiding it never stops the session — the deck owns that.
+#[cfg(desktop)]
+fn show_mini_window(app: &AppHandle) -> Result<(), String> {
+    if let Some(w) = app.get_webview_window("mini") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(
+        app,
+        "mini",
+        tauri::WebviewUrl::App("mini.html".into()),
+    )
+    .title("AudioFlow Mini")
+    .theme(Some(tauri::Theme::Dark))
+    .decorations(false)
+    .inner_size(400.0, 620.0)
+    .min_inner_size(340.0, 460.0)
+    .resizable(true)
+    .center()
+    .build()
+    .map_err(|e| format!("could not open mini window: {e}"))?;
+    Ok(())
+}
+
+/// The MINI button in the Shelf: opens the mini player window, or brings it forward. The mini
+/// player replaces the deck while it is up — one window at a time — so the deck is hidden here
+/// and comes back when the mini player is closed.
+#[cfg(desktop)]
+#[tauri::command]
+async fn mini_open(app: AppHandle) -> Result<(), String> {
+    show_mini_window(&app)?;
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.hide();
+    }
+    Ok(())
+}
+
 /// Work around a WebKitGTK + Mesa crash on this class of machine: with the DMA-BUF renderer on,
 /// closing the window frees corrupted heap ("free(): corrupted unsorted chunks"), and it can crash
 /// mid-session too. It is a driver bug, not ours, and the software path is plenty for a 2D deck.
@@ -850,6 +916,9 @@ macro_rules! handler {
             library_rescan,
             library_pick_folders,
             default_library,
+            mini_open,
+            now_playing,
+            current_reels,
             scan_shelf,
             album_folders,
             load_reel,
@@ -904,16 +973,27 @@ pub fn run() {
             return;
         };
         match window.label() {
-            "library" => {
-                // Closing the library window only hides it. The catalogue stays warm and the
-                // deck is the window that owns the session.
+            "library" | "mini" => {
+                // Closing the library or the mini player only hides it. The catalogue stays
+                // warm, playback keeps rolling, and the deck is the window that owns the
+                // session.
                 api.prevent_close();
                 let _ = window.hide();
+                if window.label() == "mini" {
+                    // The deck was hidden while the mini player was up; bring it back.
+                    if let Some(main) = window.app_handle().get_webview_window("main") {
+                        let _ = main.show();
+                        let _ = main.set_focus();
+                    }
+                }
             }
             "main" => {
-                // A hidden library window must not keep the process alive after the deck closes.
-                if let Some(w) = window.app_handle().get_webview_window("library") {
-                    let _ = w.destroy();
+                // Hidden library and mini windows must not keep the process alive after the
+                // deck closes.
+                for label in ["library", "mini"] {
+                    if let Some(w) = window.app_handle().get_webview_window(label) {
+                        let _ = w.destroy();
+                    }
                 }
             }
             _ => {}

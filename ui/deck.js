@@ -37,7 +37,7 @@
     rack: $('rack'), btnShelf: $('btnShelf'), btnShelfClose: $('btnShelfClose'),
     albumList: $('albumList'), trackList: $('trackList'), contFlag: $('contFlag'),
     coverTitle: $('coverTitle'), coverArtist: $('coverArtist'), coverArt: $('coverArt'),
-    scanInfo: $('scanInfo'), btnOpen: $('btnOpen'), btnLibrary: $('btnLibrary'),
+    scanInfo: $('scanInfo'), btnOpen: $('btnOpen'), btnLibrary: $('btnLibrary'), btnMini: $('btnMini'),
     btnClear: $('btnClear'), reelEnd: $('reelEnd'), reelEndName: $('reelEndName'),
     btnReplay: $('btnReplay'), btnEndClear: $('btnEndClear'), dropzone: $('dropzone'),
     side: $('side'), drawerTabs: $('drawerTabs'), touchHint: $('touchHint'),
@@ -1114,6 +1114,12 @@
     call('library_open').catch(function (e) { toast(String(e), true); });
   });
 
+  els.btnMini.addEventListener('click', function () {
+    if (DEMO) { toast('mini player runs in the desktop app'); return; }
+    if (state.platform === 'android') { toast('mini player is not available on Android yet', true); return; }
+    call('mini_open').catch(function (e) { toast(String(e), true); });
+  });
+
   els.btnOpen.addEventListener('click', function () {
     if (DEMO) { demoLibrary(); return; }
     // The picker is a Rust command: see pick_album_folders for why not the JS guest binding.
@@ -1538,6 +1544,7 @@
         // Android has no equivalent through AAudio, so the button would be a lie there.
         if (state.platform === 'android') {
           els.btnLibrary.hidden = true;
+          els.btnMini.hidden = true;
           els.btnExcl.hidden = true;
           // One output device and no exclusive mode: a one-item dropdown is just wasted space.
           els.deviceSel.hidden = true;

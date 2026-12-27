@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AudioFlow Mini</title>
+<link rel="stylesheet" href="mini.css" />
+</head>
+<body>
+<div class="titlebar">
+  <span class="tb-title">AudioFlow Mini</span>
+  <span class="tbbtns">
+    <button class="tbbtn" data-win="min" title="minimize" aria-label="minimize">&#8211;</button>
+    <button class="tbbtn" data-win="max" title="maximize" aria-label="maximize">&#9633;</button>
+    <button class="tbbtn close" data-win="close" title="close" aria-label="close">&#10005;</button>
+  </span>
+</div>
+<div class="edge n" data-edge="North"></div>
+<div class="edge s" data-edge="South"></div>
+<div class="edge w" data-edge="West"></div>
+<div class="edge e" data-edge="East"></div>
+
+<main class="mini">
+  <section class="now">
+    <div class="nowtext">
+      <div class="nowtitle" id="nowTitle">nothing loaded</div>
+      <div class="nowmeta" id="nowMeta">pick an album on the shelf below</div>
+    </div>
+    <div class="scrub" id="scrub" title="drag to seek within the track">
+      <div class="scrubfill" id="scrubFill"></div>
+    </div>
+    <div class="times"><span id="tCur">0:00</span><span id="tTot">0:00</span></div>
+  </section>
+
+  <section class="transport">
+    <button class="tbtn" id="btnPrev" title="previous track" aria-label="previous track">&#9668;&#9668;</button>
+    <button class="tbtn big" id="btnPlay" title="play" aria-label="play">&#9654;</button>
+    <button class="tbtn" id="btnStop" title="stop" aria-label="stop">&#9632;</button>
+    <button class="tbtn" id="btnNext" title="next track" aria-label="next track">&#9658;&#9658;</button>
+    <input type="range" id="vol" min="0" max="100" step="1" value="100"
+           title="volume" aria-label="volume" />
+  </section>
+
+  <div class="shelfhead">
+    <span class="shelflabel">SHELF</span>
+    <span class="shelfcount" id="shelfCount"></span>
+  </div>
+  <div class="shelves" id="shelves">
+    <div class="empty">no shelf yet &mdash; use the deck to add albums</div>
+  </div>
+
+  <div class="status" id="status"></div>
+</main>
+
+<script src="mini.js"></script>
+</body>
+</html>

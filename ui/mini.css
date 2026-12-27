@@ -1,0 +1,258 @@
+/* Mini player: the deck's walnut desk squeezed into one column. Shelf + transport only,
+   no meters, no device picker — those stay on the main deck window. */
+* { box-sizing: border-box; }
+html, body { height: 100%; }
+body {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #d6cab6;
+  background:
+    radial-gradient(120% 90% at 50% -10%, #2a2420 0%, #181512 55%, #0f0d0b 100%);
+  font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.mini {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px 10px;
+  gap: 10px;
+}
+
+/* ---------------------------------------------------------------- now playing */
+
+.now { flex: 0 0 auto; }
+.nowtext { min-width: 0; }
+.nowtitle {
+  font: 600 15px/1.3 system-ui, sans-serif;
+  color: #f0d49a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nowmeta {
+  margin-top: 2px;
+  font: 10px ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.04em;
+  color: #8c8073;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scrub {
+  position: relative;
+  margin-top: 10px;
+  height: 8px;
+  border-radius: 4px;
+  background: #1a1613;
+  border: 1px solid #0a0908;
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.6);
+  cursor: pointer;
+  touch-action: none;
+}
+.scrubfill {
+  position: absolute;
+  inset: 1px auto 1px 1px;
+  width: 0%;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #e8c477, #b98d3f);
+  box-shadow: 0 0 8px rgba(232, 196, 119, 0.35);
+  pointer-events: none;
+}
+.times {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 4px;
+  font: 10px ui-monospace, "SF Mono", Menlo, monospace;
+  color: #8c8073;
+}
+
+/* ---------------------------------------------------------------- transport */
+
+.transport {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.tbtn {
+  appearance: none;
+  cursor: pointer;
+  width: 44px;
+  height: 38px;
+  border-radius: 6px;
+  border: 1px solid #0a0908;
+  background: linear-gradient(180deg, #453f38, #2a2622);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 0 #0d0c0b;
+  color: #e6dac6;
+  font: 11px/1 system-ui, sans-serif;
+  letter-spacing: 0.06em;
+  padding: 0;
+}
+.tbtn:hover { color: #ffe1ab; }
+.tbtn:active { transform: translateY(1px); box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.6); }
+.tbtn.big {
+  width: 56px;
+  height: 44px;
+  font-size: 14px;
+  color: #f0d49a;
+  background: linear-gradient(180deg, #5a4630, #3a2d1e);
+}
+.tbtn.big:hover { color: #ffe6b8; }
+
+#vol {
+  appearance: none;
+  -webkit-appearance: none;
+  flex: 1 1 auto;
+  min-width: 60px;
+  height: 6px;
+  border-radius: 3px;
+  background: #1a1613;
+  border: 1px solid #0a0908;
+  outline: none;
+  cursor: pointer;
+}
+#vol::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #e8c477, #b98d3f);
+  border: 1px solid #0a0908;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}
+
+/* ---------------------------------------------------------------- shelf */
+
+.shelfhead {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  border-top: 1px solid #0a0908;
+  padding-top: 8px;
+}
+.shelflabel {
+  font: 600 9px ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.24em;
+  color: #8c8073;
+}
+.shelfcount {
+  font: 10px ui-monospace, "SF Mono", Menlo, monospace;
+  color: #6c6257;
+}
+
+.shelves {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 4px;
+}
+.shelves::-webkit-scrollbar { width: 9px; }
+.shelves::-webkit-scrollbar-track { background: #141110; }
+.shelves::-webkit-scrollbar-thumb { background: #3a342e; border-radius: 5px; }
+.shelves::-webkit-scrollbar-thumb:hover { background: #4a4238; }
+
+.row {
+  appearance: none;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  border: 0;
+  border-radius: 5px;
+  border: 1px solid #0a0908;
+  background: #1d1916;
+  color: #bdb2a2;
+  padding: 7px 10px;
+  font: 12px/1.35 system-ui, sans-serif;
+}
+.row:hover { background: #262019; color: #ffe1ab; }
+.row .rtitle {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.row .rmeta {
+  display: block;
+  margin-top: 1px;
+  font: 9px ui-monospace, "SF Mono", Menlo, monospace;
+  color: #6c6257;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.row.on {
+  border-color: #7a5f33;
+  background: linear-gradient(180deg, #33291a, #241d13);
+  color: #f0d49a;
+}
+.row.on .rmeta { color: #a98f5f; }
+
+.empty {
+  padding: 18px 10px;
+  text-align: center;
+  color: #6c6257;
+  font: 11px ui-monospace, "SF Mono", Menlo, monospace;
+}
+
+/* ---------------------------------------------------------------- status */
+
+.status {
+  flex: 0 0 auto;
+  min-height: 14px;
+  font: 10px ui-monospace, "SF Mono", Menlo, monospace;
+  color: #8c8073;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status.err { color: #e08c7d; }
+
+/* ---------------------------------------------------------------- custom titlebar + edges */
+
+.titlebar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: 0 0 auto;
+  height: 30px;
+  padding: 0 6px 0 12px;
+  background: linear-gradient(180deg, #241f1c, #16130f);
+  border-bottom: 1px solid #0a0908;
+  -webkit-app-region: drag;
+  user-select: none;
+}
+.tb-title {
+  font: 600 10px ui-monospace, "SF Mono", Menlo, monospace;
+  letter-spacing: 0.22em;
+  color: #8c8073;
+}
+.tbbtns { display: flex; gap: 4px; -webkit-app-region: no-drag; }
+.tbbtn {
+  width: 28px;
+  height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #8c8073;
+  cursor: pointer;
+  font: 12px/1 system-ui, sans-serif;
+  padding: 0;
+}
+.tbbtn:hover { background: rgba(255, 255, 255, 0.08); color: #ffe1ab; }
+.tbbtn.close:hover { background: #7e3b32; color: #ffd9d0; }
+.edge { position: fixed; z-index: 60; }
+.edge.n, .edge.s { left: 10px; right: 10px; height: 5px; cursor: ns-resize; }
+.edge.n { top: 0; }
+.edge.s { bottom: 0; }
+.edge.w, .edge.e { top: 10px; bottom: 10px; width: 5px; cursor: ew-resize; }
+.edge.w { left: 0; }
+.edge.e { right: 0; }

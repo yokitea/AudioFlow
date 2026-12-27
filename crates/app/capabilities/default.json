@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "The deck and library windows: core IPC, the folder picker, and the window controls of the custom titlebar (close/minimize/maximize, drag and edge resize).",
-  "windows": ["main", "library"],
+  "description": "The deck, library and mini windows: core IPC, the folder picker, and the window controls of the custom titlebar (close/minimize/maximize, drag and edge resize).",
+  "windows": ["main", "library", "mini"],
   "permissions": [
     "core:default",
     "dialog:default",

@@ -105,9 +105,9 @@ jobs:
           if-no-files-found: warn
 
   # Installers are per-OS: there is no cross-compiling, so each format is built on the runner
-  # that can produce it — .msi/.exe on Windows, .deb/.rpm/.AppImage/PKGBUILD on Linux. Both DMGs
-  # are built locally on the Intel Hackintosh and uploaded to the release by hand; hosted macos
-  # runners queue too long and a cancelled macOS job used to skip bundle/release entirely.
+  # that can produce it — .msi/.exe on Windows, .deb/.rpm/.AppImage/PKGBUILD on Linux. The DMG is
+  # built by the macos job below (universal: Intel + Apple Silicon); the Hackintosh upload stays
+  # as a manual fallback only.
   # The pacman bundle is an AUR source package (PKGBUILD + .SRCINFO + .tar.gz), not a ready
   # .pkg.tar.zst: makepkg still has to run it on Arch. No extra tool is needed to produce it.
   # A tag builds them and attaches them to a draft release; a manual dispatch just leaves the
@@ -173,6 +173,48 @@ jobs:
   # Android SDK; the NDK linker wrappers are added to PATH because .cargo/config.toml names
   # aarch64-linux-android31-clang. Signing comes from secrets, never the repo: without the
   # keystore secret the job still builds a debug APK for smoke tests.
+  # One macos job builds a universal DMG (x86_64 + arm64 lipos together) so the release covers
+  # Intel Hackintosh and Apple Silicon Macs from a single artifact. Unsigned: Gatekeeper will warn
+  # on first open (right-click > Open). Runs on every event so queue capacity is observable; if
+  # hosted macos runners keep failing to be acquired, gate this on tags/dispatch instead.
+  macos:
+    name: macos DMG
+    runs-on: macos-latest
+    timeout-minutes: 90
+    needs: engine
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          # universal-apple-darwin lipos both slices; both targets must be installed.
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+
+      # tauri-action is not used: it expects a JS frontend and a package manager, and this deck
+      # has neither. The CLI is the whole toolchain.
+      - name: tauri cli
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: bundle (universal DMG)
+        run: cargo tauri build --ci --bundles dmg --target universal-apple-darwin
+
+      - name: keep the installer
+        run: |
+          mkdir -p dist
+          find "$CARGO_TARGET_DIR" -name '*.dmg' -exec cp -v {} dist/ \;
+          ls -la dist
+
+      - name: upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: audioflow-macos-installers
+          path: dist/*.dmg
+          if-no-files-found: error
+
   android:
     name: android APK
     runs-on: ubuntu-22.04
@@ -231,9 +273,9 @@ jobs:
           path: crates/app/gen/android/app/build/outputs/apk/**/*.apk
           if-no-files-found: error
 
-  # One release, assembled from the Windows/Linux runners; the two DMGs are uploaded from the
-  # Hackintosh build afterwards so the draft has every platform in one place. The Android
-  # artifact is named audioflow-android-installers so the download pattern picks it up too.
+  # One release, assembled from the Windows/Linux/macOS runners via the audioflow-*-installers
+  # artifact pattern. The Android artifact is named audioflow-android-installers so the download
+  # pattern picks it up too.
   release:
     name: draft release
     runs-on: ubuntu-22.04

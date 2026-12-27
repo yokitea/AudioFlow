@@ -1114,9 +1114,20 @@ impl Player {
         let was_live = self.stream.is_some();
         let (track, frame) = self.current_position();
         let reel = self.reel.clone();
-        self.device_id = id.to_string();
+        let prev = std::mem::replace(&mut self.device_id, id.to_string());
         if was_live && !reel.is_empty() {
-            self.load_reel(&reel)?;
+            if let Err(e) = self.load_reel(&reel) {
+                // The switch did not take: the target refused (busy, gone, unsupported). Put
+                // the deck back on the device it was on and re-establish the stream there, so a
+                // failed mid-play switch does not kill playback. The switch still reports the
+                // failure so the UI reverts its button; the music simply keeps going on the
+                // device it was already on.
+                self.device_id = prev;
+                if self.load_reel(&reel).is_ok() {
+                    let _ = self.seek_track(track, frame);
+                }
+                return Err(e);
+            }
             self.seek_track(track, frame)?;
         }
         Ok(())

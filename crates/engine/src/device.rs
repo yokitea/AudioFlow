@@ -389,6 +389,33 @@ impl Devices {
             .or_else(|| self.default_device())
     }
 
+    /// The device's supported output configurations, retried while the card is busy.
+    ///
+    /// cpal asks a device what it supports by opening it, and on Linux that open can meet
+    /// EBUSY: the previous holder of the card — our own stream a moment ago, or the system
+    /// mixer in front of the hardware (PipeWire keeps the card open until it notices we left)
+    /// — is still letting go. cpal's own guidance for DeviceBusy is to retry after a short
+    /// delay; a bounded backoff turns a mid-play device switch into a wait of a few hundred
+    /// milliseconds instead of a dead deck. Worst case here is about three seconds, and it is
+    /// only ever spent on a switch the user just asked for.
+    fn output_configs(device: &cpal::Device) -> Result<Vec<SupportedStreamConfigRange>> {
+        let mut delay = std::time::Duration::from_millis(25);
+        loop {
+            match device.supported_output_configs() {
+                Ok(c) => return Ok(c.collect()),
+                Err(e) => {
+                    if e.kind() != cpal::ErrorKind::DeviceBusy
+                        || delay > std::time::Duration::from_millis(1600)
+                    {
+                        return Err(EngineError::Device(format!("configs: {e}")));
+                    }
+                    std::thread::sleep(delay);
+                    delay *= 2;
+                }
+            }
+        }
+    }
+
     /// Pick the configuration that plays `source_rate`/`source_channels` with as little
     /// interference as possible.
     ///
@@ -437,10 +464,7 @@ impl Devices {
             }
         }
 
-        let cfgs: Vec<SupportedStreamConfigRange> = device
-            .supported_output_configs()
-            .map_err(|e| EngineError::Device(format!("configs: {e}")))?
-            .collect();
+        let cfgs: Vec<SupportedStreamConfigRange> = Self::output_configs(&device)?;
 
         // Every supported range is turned into a concrete candidate configuration, then the
         // candidates are compared. Scoring the *range* alone (as an earlier draft did) is wrong
@@ -571,10 +595,8 @@ impl Devices {
         // Windows endpoint that also offered F32, and the deck then refused to arm the stream.
         let mut pick: Option<(u64, SupportedStreamConfig)> = None;
         let mut any: Option<(u64, SupportedStreamConfig)> = None;
-        let ranges: Vec<SupportedStreamConfigRange> = device
-            .supported_output_configs()
-            .map(|i| i.collect())
-            .unwrap_or_default();
+        let ranges: Vec<SupportedStreamConfigRange> =
+            Self::output_configs(&device).unwrap_or_default();
         for c in ranges.iter() {
             if !is_supported_output_format(c.sample_format()) {
                 continue;

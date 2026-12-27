@@ -811,20 +811,16 @@ fn show_mini_window(app: &AppHandle) -> Result<(), String> {
         let _ = w.set_focus();
         return Ok(());
     }
-    tauri::WebviewWindowBuilder::new(
-        app,
-        "mini",
-        tauri::WebviewUrl::App("mini.html".into()),
-    )
-    .title("AudioFlow Mini")
-    .theme(Some(tauri::Theme::Dark))
-    .decorations(false)
-    .inner_size(400.0, 620.0)
-    .min_inner_size(340.0, 460.0)
-    .resizable(true)
-    .center()
-    .build()
-    .map_err(|e| format!("could not open mini window: {e}"))?;
+    tauri::WebviewWindowBuilder::new(app, "mini", tauri::WebviewUrl::App("mini.html".into()))
+        .title("AudioFlow Mini")
+        .theme(Some(tauri::Theme::Dark))
+        .decorations(false)
+        .inner_size(400.0, 620.0)
+        .min_inner_size(340.0, 460.0)
+        .resizable(true)
+        .center()
+        .build()
+        .map_err(|e| format!("could not open mini window: {e}"))?;
     Ok(())
 }
 

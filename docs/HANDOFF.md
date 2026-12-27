@@ -492,6 +492,38 @@ saja) mendarat di desktop dan rilis sebagai `v0.3.0`. Android bit-perfect M2-M5 
 - Versi di-bump 0.3.0 (workspace, app, tauri.conf.json, Android versionCode 10300). Engine tidak
   disentuh. Capability `default.json` kini `["main","library","mini"]`.
 
+**Update 27 Des 2026 (v0.3.1, hotfix EXCL + VU):** dua bug dari laporan user ditambal. Engine yang
+disentuh, UI tidak. Rilis desktop saja - asset sama kayak v0.3.0, APK Android belum di-rebuild.
+
+- **Ganti device saat playback tidak lagi mematikan deck.** Tombol EXCL di Linux switch ke PCM `hw:`
+  langsung. Buat tahu apa yang didukung device, cpal membuka targetnya, dan open itu bisa kena EBUSY:
+  kartu masih dipegang PipeWire (selama ada client ter-connect, apalagi kalau app lain sedang
+  muter) atau stream kita sendiri beberapa saat lalu. `device.rs` sekarang retry
+  `supported_output_configs()` selama `ErrorKind::DeviceBusy` dengan bounded backoff (mulai 25 ms,
+  doubling, cap 1.6 s - worst case sekitar 3 s), dipakai oleh `plan` dan `plan_pinned`. Hand-off
+  yang lambat jadi tunggu beberapa ratus milidetik, bukan deck mati.
+- **`set_device` fallback di `player.rs`:** kalau switch ditolak juga, deck dipasang ulang ke device
+  sebelumnya dan stream di-establish di sana (`load_reel` + `seek_track`), jadi playback tetap
+  jalan. Switch tetap mengembalikan error supaya UI membatalkan tombolnya (catch `chooseDevice` di
+  deck.js sudah revert `prevDevice` + `renderDevices`). Sebelumnya engine menyimpan `device_id` yang
+  mati dan stream tetap ter-drop, jadi PLAY berikutnya mengejar device yang tidak menjawab - deck
+  "gagu" total setelah EXCL gagal.
+- **Verifikasi empiris (XTEST ctypes libX11+libXtst, Chrome sedang streaming sehingga `hw:` EBUSY
+  permanen):** PLAY lalu EXCL on mid-play, lalu EXCL off mid-play. Tape counter jalan terus
+  (0003 -> 0005 -> 0008 -> 0009 -> 0012, tanpa reset), owner card1 tetap pipewire (= tetap di
+  `default`, fallback bekerja), `callback clock` hidup sepanjang test. Di sistem tenang (tanpa app
+  lain) switch ke `hw:` sukses lewat retry - jalur sukses tidak bisa diuji di mesin ini karena
+  Chrome menahan kartu.
+- **Default VU reference -18 dBFS.** `EngineConfig::default().vu_reference_db` tadinya 0.0, jadi
+  prefs yang hilang atau reset bikin jarum VU jadi kecil (0 VU = 0 dBFS) - keluhan "VU kecil"
+  dibandingkan v0.2.0. Default engine kini -18.0, konsisten dengan console UI (`#vuRef
+  value="-18"`), fallback `cfgFromForm` ('-18'), dan dokumentasi `vu.js`. Test
+  `a_hand_edited_config_is_sanitised` di-update (fallback non-finite kini -18). Prefs user yang
+  sudah -18 tidak terpengaruh; wiring VU v0.2.0 -> v0.3.0 memang tidak berubah (engine + vu.js +
+  deck.js identik), jadi "kecil" itu kondisi config (ref 0), bukan regresi kode.
+- Versi di-bump 0.3.1 (workspace, app, tauri.conf.json, Android versionCode 10301). Engine test
+  hijau (volume.rs 4/4). Bit-perfect Android (M2-M5) tetap jadwal 0.4.0+.
+
 ## Konsep AF
 
 AudioFlow bukan jukebox, bukan playlist manager, dan bukan pengganti WinAmp/iTunes/Audirvana/Fidelia.

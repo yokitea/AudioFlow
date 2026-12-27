@@ -702,8 +702,7 @@ mod tests {
     fn snapshots_without_output_still_deserialize() {
         // A DeckState snapshot written before M1 has no `output` field; a newer build reading
         // it must not choke.
-        let mut d = DeckState::default();
-        d.output = Some(granted(48_000, 2));
+        let d = DeckState { output: Some(granted(48_000, 2)), ..Default::default() };
         let mut v = serde_json::to_value(&d).unwrap();
         v.as_object_mut().unwrap().remove("output");
         let back: DeckState = serde_json::from_value(v).unwrap();

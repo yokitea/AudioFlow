@@ -968,6 +968,16 @@ Titik sentuh yang biasanya cukup satu-dua file:
 `0.3.0` = kumpulan fitur tambahan (lihat tabel usulan audit). Jangan campur keduanya dalam satu
 commit/rilis.
 
+**0.2.0 published 27 Des 2026** dari tag `v0.2.0` di commit `0aa369f` (8 asset: Linux
+`.deb`/`.rpm`/`.AppImage`/sumber pacman, Windows `.msi`/`.exe`; **DMG macOS belum** — build di
+Hackintosh lalu upload manual, runner macOS hosted tidak pernah ter-acquire). Isi: library katalog
+SQLite + titlebar custom (lihat blok update 27 Des di atas). Tag sempat dipindah dua kali karena
+CI merah: (1) clippy Rust 1.101 error `field_reassign_with_default` di test engine `model.rs`
+(fix `aac4bb2`), (2) `cargo fmt` dari fix itu (`f165c1c`), (3) job engine macOS di-cancel karena
+kapasitas runner (`0aa369f` drop macos dari matrix engine — preseden: v0.1.0 juga hijau tanpa job
+macos). Run hijau penuh 27 Des: engine ubuntu+windows, Android APK, shell build, bundle,
+draft release → dipublish manual dengan `gh release edit --draft=false` + notes bahasa Indonesia.
+
 **0.1.0 Final = satu-satunya tag & release: `v0.1.0-final`**, di-publish 1 Des 2026 dari commit
 `5105ef3` setelah CI hijau tanpa job macOS. Isinya 10 asset yang di-upload manual — `.deb`, `.rpm`,
 `.AppImage`, `.tar.gz`, `PKGBUILD`, `SRCINFO`, `.msi`, `.exe`, dan dua DMG dari Hackintosh — plus

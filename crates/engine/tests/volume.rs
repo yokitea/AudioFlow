@@ -245,7 +245,7 @@ fn a_hand_edited_config_is_sanitised() {
     assert_eq!(c.ceiling_dbtp, 0.0, "a ceiling above full scale is clamped");
     assert_eq!(c.lookahead_ms, 0.5);
     assert_eq!(c.release_ms, 1.0);
-    assert_eq!(c.vu_reference_db, 0.0, "an infinite reference falls back");
+    assert_eq!(c.vu_reference_db, -18.0, "an infinite reference falls back");
     assert_eq!(c.buffer_ms, BUFFER_MIN_MS);
     assert!(c.ceiling_dbtp >= CEILING_MIN_DBTP);
     assert!(c.trim_db <= TRIM_MAX_DB);

@@ -502,7 +502,7 @@ impl Default for EngineConfig {
             ceiling_dbtp: -1.0,
             lookahead_ms: 3.0,
             release_ms: 120.0,
-            vu_reference_db: 0.0,
+            vu_reference_db: -18.0,
             buffer_ms: 250,
             exclusive: false,
         }

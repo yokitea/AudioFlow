@@ -104,28 +104,6 @@ body {
 }
 .tbtn.big:hover { color: #ffe6b8; }
 
-#vol {
-  appearance: none;
-  -webkit-appearance: none;
-  flex: 1 1 auto;
-  min-width: 60px;
-  height: 6px;
-  border-radius: 3px;
-  background: #1a1613;
-  border: 1px solid #0a0908;
-  outline: none;
-  cursor: pointer;
-}
-#vol::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: linear-gradient(180deg, #e8c477, #b98d3f);
-  border: 1px solid #0a0908;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
-}
-
 /* ---------------------------------------------------------------- shelf */
 
 .shelfhead {

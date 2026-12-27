@@ -1,7 +1,8 @@
 /* Mini player window controller.
  *
  * Shows only the shelf and the transport, both driven by the same engine commands the deck
- * uses (load_reel, transport, seek_track, set_volume). What is actually playing comes from
+ * uses (load_reel, transport, seek_track). Volume stays with the deck's knob. What is actually
+ * playing comes from
  * NowPlaying — the engine is the only witness of the loaded reel, because DeckState carries
  * no album identity — so this window stays honest even when playback was started from the
  * deck, the media keys, or MPRIS.
@@ -24,7 +25,6 @@
     btnPlay: $('btnPlay'),
     btnStop: $('btnStop'),
     btnNext: $('btnNext'),
-    vol: $('vol'),
     shelves: $('shelves'),
     shelfCount: $('shelfCount'),
     status: $('status')
@@ -36,8 +36,6 @@
     loadedDir: '',    // shelf identity of the loaded reel (Reel.dir)
     np: null,         // latest NowPlaying answer
     booted: false,
-    volumeDb: 0,
-    volSentAt: 0,
     scrubbing: false,
     scrubFrac: 0
   };
@@ -66,59 +64,6 @@
     var s = Math.floor(secs % 60);
     return m + ':' + (s < 10 ? '0' : '') + s;
   }
-
-  // ---------------------------------------------------------------- volume
-
-  // Same taper as the deck's knob: the slider is linear in feel, the engine's dB curve is
-  // quadratic, and VOL_MIN matches the deck (-60 dB is silence for every practical purpose).
-  var VOL_MIN = -60;
-  function dbFromTaper(p) {
-    var q = 1 - Math.max(0, Math.min(1, p));
-    return VOL_MIN * q * q;
-  }
-  function taperFromDb(db) {
-    return 1 - Math.sqrt(Math.max(0, Math.min(1, -db / -VOL_MIN)));
-  }
-
-  function paintVolume() {
-    els.vol.value = String(Math.round(100 * taperFromDb(state.volumeDb)));
-    els.vol.title = 'volume ' + state.volumeDb.toFixed(1) + ' dB';
-  }
-
-  // The engine only attenuates; committing writes the preference file so the level survives
-  // a restart (same config path the deck uses: save_prefs keeps the stored shelf intact).
-  function setVolume(db, commit) {
-    db = Math.max(VOL_MIN, Math.min(0, db));
-    if (db > -0.05) db = 0;
-    if (!commit && Math.abs(db - state.volumeDb) < 1e-4) return;
-    state.volumeDb = db;
-    paintVolume();
-    var now = Date.now();
-    if (commit || now - state.volSentAt > 60) {
-      state.volSentAt = now;
-      call('set_volume', { db: db }).catch(function (e) { toast(String(e), true); });
-    }
-    if (commit) {
-      call('load_prefs')
-        .then(function (p) {
-          var cfg = (p && p.config) ? Object.assign({}, p.config) : {};
-          cfg.volume_db = db;
-          return call('save_prefs', {
-            prefs: { config: cfg, device_id: (p && p.device_id) || '' }
-          });
-        })
-        .catch(function () { /* non-fatal: the level still applies, it just may not persist */ });
-    }
-  }
-
-  (function bindVolume() {
-    els.vol.addEventListener('input', function () {
-      setVolume(dbFromTaper(parseFloat(els.vol.value) / 100), false);
-    });
-    els.vol.addEventListener('change', function () {
-      setVolume(state.volumeDb, true);
-    });
-  })();
 
   // ---------------------------------------------------------------- transport
 
@@ -301,19 +246,6 @@
       state.shelf = p.shelf;
       renderShelf();
     });
-    // Re-read the saved level when the window comes back: the deck's knob may have moved
-    // while this window was hidden.
-    window.addEventListener('focus', function () {
-      if (!HAS_BRIDGE || !state.booted) return;
-      call('load_prefs').then(function (p) {
-        if (!p || !p.config || typeof p.config.volume_db !== 'number') return;
-        if (Math.abs(p.config.volume_db - state.volumeDb) > 1e-4 &&
-            document.activeElement !== els.vol) {
-          state.volumeDb = p.config.volume_db;
-          paintVolume();
-        }
-      }).catch(function () { /* stale is fine */ });
-    });
   }
 
   function boot() {
@@ -326,11 +258,7 @@
     call('load_prefs').then(function (p) {
       if (p) {
         state.shelf = Array.isArray(p.shelf) ? p.shelf : [];
-        if (p.config && typeof p.config.volume_db === 'number') {
-          state.volumeDb = Math.max(VOL_MIN, Math.min(0, p.config.volume_db));
-        }
       }
-      paintVolume();
       // Paint the shelf immediately: with folders on it but no reels yet, the list must
       // say "reading N folder(s) …" instead of the static "no shelf yet" HTML, or the
       // window looks broken for the whole duration of the boot scan.

@@ -475,8 +475,10 @@ saja) mendarat di desktop dan rilis sebagai `v0.3.0`. Android bit-perfect M2-M5 
 - **`current_reels` cache:** `REEL_CACHE: Mutex<Vec<Reel>>` static di `engine_thread.rs` (desktop
   only), diisi tiap emit progresif `audioflow://reels`. Boot mini pakai cache dulu; baru jatuh ke
   `scan_shelf` kalau kosong. Menghindari scan penuh kedua karena deck boot juga scan.
-- **Volume mini:** taper kuadratik deck (`VOL_MIN` -60), throttle kirim engine 60 ms, persist via
-  echo config penuh `load_prefs`-`save_prefs` (`save_prefs` overwrite `stored.config` wholesale).
+- **Volume mini: DICABUT.** Versi slider volume mini sempat ikut rilis, lalu dilepas atas permintaan
+  user - mini hanya shelf + transport, volume tetap di knob deck. Semua kode volume mini
+  (taper kuadratik, throttle 60 ms, persist `load_prefs`-`save_prefs`) dihapus dari
+  `ui/mini.{html,js,css}`; engine dan deck tidak tersentuh.
 - **Titlebar mini:** pola sama dengan deck/library termasuk fix single-toggle (hanya `dblclick`
   toggle maximize; `mousedown detail>=2` batalkan timer drag 260 ms; `startDragging()` karena
   `-webkit-app-region: drag` no-op di WebKitGTK).
